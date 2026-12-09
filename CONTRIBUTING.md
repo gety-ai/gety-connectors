@@ -54,6 +54,16 @@ Everything else the catalog shows comes from the registered version on npm:
 To change what the catalog shows, publish a new version and register it
 ([Upgrading and removing](#upgrading-and-removing)).
 
+### Opening the pull request
+
+GitHub fills the description of a new pull request with
+[the pull request template](.github/PULL_REQUEST_TEMPLATE.md), written in
+English and Chinese side by side: what the connector indexes, the permissions it
+declares and why, and a checklist of what reviewers look for. Fill it in.
+
+Format the registration file with `deno fmt` before you push: the Verify check
+fails on a file that is not formatted (the repository uses tabs).
+
 ### What the pull request check verifies
 
 `deno task community:check` (the "Check community registrations" step of the

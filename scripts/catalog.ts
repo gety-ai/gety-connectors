@@ -64,6 +64,18 @@ export interface CatalogEntry {
 	publishedAt: string;
 	/** Community entries name their author; official entries have none. */
 	author?: CatalogAuthor;
+	/**
+	 * `name` and `description` in other languages, by language tag, from the
+	 * manifest's `translations`; absent when it has none. Gety shows the one
+	 * for its UI language.
+	 */
+	translations?: Record<string, CatalogTranslation>;
+}
+
+export interface CatalogTranslation {
+	name?: string;
+	/** The first line, like the entry's `description`. */
+	description?: string;
 }
 
 export interface CatalogAuthor {
@@ -370,8 +382,41 @@ async function catalogEntry(
 		package: connector.packageName,
 		name: manifest.name,
 		description: oneLine(manifest.description),
+		...catalogTranslations(manifest.translations),
 		icon: iconDataUrl(icon.pathname, await Deno.readFile(icon)),
 	};
+}
+
+/**
+ * `{ translations }` with the names and descriptions of a manifest's
+ * `translations`, or nothing when it has none. Only non-empty strings are
+ * kept: a community manifest has not passed this repository's sync check.
+ */
+export function catalogTranslations(
+	translations: unknown,
+): { translations?: Record<string, CatalogTranslation> } {
+	if (!isObject(translations)) {
+		return {};
+	}
+	const entries = Object.entries(translations).flatMap(([tag, block]) => {
+		if (!isObject(block)) {
+			return [];
+		}
+		const translation: CatalogTranslation = {};
+		if (typeof block.name === 'string' && block.name !== '') {
+			translation.name = block.name;
+		}
+		const description = typeof block.description === 'string'
+			? oneLine(block.description)
+			: '';
+		if (description !== '') {
+			translation.description = description;
+		}
+		return Object.keys(translation).length > 0 ? [[tag, translation]] : [];
+	});
+	return entries.length > 0
+		? { translations: Object.fromEntries(entries) }
+		: {};
 }
 
 /** npm's rule for new package names (validate-npm-package-name). */
@@ -491,6 +536,7 @@ async function communityEntry(
 		description: oneLine(
 			typeof gety.description === 'string' ? gety.description : undefined,
 		),
+		...catalogTranslations(gety.translations),
 		icon: iconDataUrl(icon, iconBytes),
 		version,
 		publishedAt: new Date(time).toISOString(),

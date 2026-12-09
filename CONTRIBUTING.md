@@ -42,6 +42,9 @@ Everything else the catalog shows comes from the registered version on npm:
 
 - the name and description are the `name` and `description` of that version's
   `gety` manifest (the first line of the description);
+- their translations, shown in Gety's UI language, are the `name` and
+  `description` of each language block in that manifest's `translations` (Gety
+  0.8.1 or later reads them; empty texts are left out);
 - the icon is the file that manifest's `icon` names, read from that version's
   npm tarball. It must be SVG, PNG or WebP; a PNG must be at most 2048 px in
   both dimensions and is downscaled to 128 px when larger than that, a WebP must

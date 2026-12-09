@@ -6,6 +6,7 @@ import {
 	type Catalog,
 	catalogIconSize,
 	type CatalogOptions,
+	catalogTranslations,
 	communityCatalog,
 	firstCatalogVersion,
 	nextCatalogVersion,
@@ -28,7 +29,12 @@ import {
 	tgz,
 	withCommunityDir,
 } from './catalog_stub.ts';
-import { listConnectors, type PackageJson, readJson } from './connectors.ts';
+import {
+	listConnectors,
+	type Manifest,
+	type PackageJson,
+	readJson,
+} from './connectors.ts';
 
 const connectors = await listConnectors();
 const gitVersions = new Map<string, string>();
@@ -102,6 +108,14 @@ Deno.test('lists every connector at dist-tags.latest with its publish time', () 
 			assert.equal(entry.publishedAt, '2026-10-01T08:00:00.000Z');
 			assert.match(entry.icon, /^data:image\/(svg\+xml|png|webp);base64,/);
 			assert.equal('author' in entry, false);
+			const connector = connectors.find((c) => c.packageName === entry.package);
+			const manifest = await readJson<Manifest>(
+				new URL('manifest.json', connector!.dir),
+			);
+			assert.deepEqual(
+				entry.translations,
+				catalogTranslations(manifest.translations).translations,
+			);
 		}
 		assert.deepEqual(catalog.community, []);
 		assert.ok(stub.requested.includes(catalogLatestUrl));
@@ -316,6 +330,57 @@ Deno.test('lists a community registration from its registered version', async ()
 		// The token goes to the GitHub API only, not to the registry.
 		assert.deepEqual(stub.authorized, [githubUserUrl('acme')]);
 	});
+});
+
+Deno.test('a community entry carries the non-empty translated names and descriptions', async () => {
+	await withCommunityDir(async (dir) => {
+		const docs: Documents = {};
+		const jira = sampleConnector('jira', 'Jira');
+		await publish(docs, {
+			...jira,
+			gety: {
+				...jira.gety,
+				translations: {
+					'zh-CN': {
+						name: 'Jira 工单',
+						description: '索引 Jira 工单。\n第二行。',
+						fields: { site: { title: '站点' } },
+					},
+					ja: { name: '', description: 3 },
+					fr: 'not a block',
+				},
+			},
+		});
+		addGithubUser(docs, 'acme', 1234567);
+		await register(dir, 'jira.json', registrationOf(jira));
+		const [entry] = await communityCatalog(
+			stubRegistry(docs, { communityDir: dir }),
+		);
+		assert.equal(entry.name, 'Jira');
+		assert.deepEqual(entry.translations, {
+			'zh-CN': { name: 'Jira 工单', description: '索引 Jira 工单。' },
+		});
+	});
+});
+
+Deno.test('catalogTranslations keeps names and first description lines only', () => {
+	assert.deepEqual(catalogTranslations(undefined), {});
+	assert.deepEqual(catalogTranslations(null), {});
+	assert.deepEqual(catalogTranslations(['zh-CN']), {});
+	assert.deepEqual(catalogTranslations({ en: {}, ja: { name: '' } }), {});
+	assert.deepEqual(
+		catalogTranslations({
+			en: { name: 'Lark', description: 'Indexes Lark docs.\nMore.' },
+			'zh-CN': { name: '飞书', fields: { app_id: { title: '应用 ID' } } },
+			ja: { description: '\nsecond line only' },
+		}),
+		{
+			translations: {
+				en: { name: 'Lark', description: 'Indexes Lark docs.' },
+				'zh-CN': { name: '飞书' },
+			},
+		},
+	);
 });
 
 Deno.test('a community PNG icon is downscaled like an official one', async () => {

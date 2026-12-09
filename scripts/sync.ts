@@ -3,7 +3,9 @@
 // package.json `version` (owned by changesets) is the source of truth for the
 // version; manifest.json is the source of truth for everything else. This
 // script writes the version into manifest.json and regenerates package.json
-// `description`, `files` and `gety` (the full manifest) from it.
+// `description`, `files` and `gety` (the full manifest) from it. It also checks
+// the manifest's `translations`, which Gety reads leniently and so never
+// reports mistakes in.
 //
 //   deno task sync         write the derived fields
 //   deno task sync:check   fail if anything is out of sync (CI)
@@ -15,12 +17,14 @@ import {
 	license,
 	listConnectors,
 	type Manifest,
+	type ManifestConfigField,
 	oneLine,
 	packageFiles,
 	type PackageJson,
 	readJson,
 	repositoryUrl,
 	setManifestVersion,
+	TRANSLATIONS_MIN_GETY_APP_VERSION,
 } from './connectors.ts';
 
 export interface SyncResult {
@@ -99,6 +103,12 @@ async function syncConnector(
 		);
 	}
 
+	result.errors.push(
+		...translationErrors(manifest).map((error) =>
+			`${label}/manifest.json: ${error}`
+		),
+	);
+
 	pkg.description = oneLine(manifest.description);
 	pkg.files = packageFiles(manifest);
 	pkg.gety = manifest;
@@ -116,6 +126,165 @@ async function syncConnector(
 			await Deno.writeTextFile(packagePath, syncedPackageText);
 		}
 	}
+}
+
+/**
+ * What is wrong with `manifest.translations`. Gety skips each of these and
+ * shows the original text instead, so a mistake would go unnoticed: a part
+ * of the wrong shape, an unknown key, an empty text, a field id or option
+ * value the manifest does not have, a translation of a text the manifest
+ * does not have, or a `min_gety_app_version` too old to read translations.
+ */
+export function translationErrors(manifest: Manifest): string[] {
+	if (!('translations' in manifest)) {
+		return [];
+	}
+	const errors: string[] = [];
+	const block: unknown = manifest.translations;
+	if (!isObject(block)) {
+		return ['translations must be an object of language blocks'];
+	}
+	if (
+		versionBelow(
+			manifest.min_gety_app_version,
+			TRANSLATIONS_MIN_GETY_APP_VERSION,
+		)
+	) {
+		errors.push(
+			`translations require min_gety_app_version ${TRANSLATIONS_MIN_GETY_APP_VERSION} or later (declared: ${manifest.min_gety_app_version})`,
+		);
+	}
+	const fields = new Map(
+		(manifest.config?.fields ?? []).map((field) => [field.id, field]),
+	);
+	for (const [tag, language] of Object.entries(block)) {
+		const at = `translations.${tag}`;
+		if (!isObject(language)) {
+			errors.push(`${at} must be an object`);
+			continue;
+		}
+		for (const [key, value] of Object.entries(language)) {
+			switch (key) {
+				case 'name':
+					checkText(errors, `${at}.name`, value, true);
+					break;
+				case 'description':
+					checkText(
+						errors,
+						`${at}.description`,
+						value,
+						manifest.description !== undefined,
+					);
+					break;
+				case 'fields':
+					checkFields(errors, `${at}.fields`, value, fields);
+					break;
+				default:
+					errors.push(`${at}.${key} is not a translatable text`);
+			}
+		}
+	}
+	return errors;
+}
+
+function checkFields(
+	errors: string[],
+	at: string,
+	value: unknown,
+	fields: Map<string, ManifestConfigField>,
+): void {
+	if (!isObject(value)) {
+		errors.push(`${at} must be an object of field translations by field id`);
+		return;
+	}
+	for (const [id, translation] of Object.entries(value)) {
+		const field = fields.get(id);
+		if (field === undefined) {
+			errors.push(`${at}.${id}: config.fields has no field "${id}"`);
+			continue;
+		}
+		if (!isObject(translation)) {
+			errors.push(`${at}.${id} must be an object`);
+			continue;
+		}
+		for (const [key, text] of Object.entries(translation)) {
+			const path = `${at}.${id}.${key}`;
+			switch (key) {
+				case 'title':
+					checkText(errors, path, text, true);
+					break;
+				case 'description':
+				case 'placeholder':
+					checkText(errors, path, text, field[key] !== undefined);
+					break;
+				case 'options':
+					checkOptions(errors, path, text, field);
+					break;
+				default:
+					errors.push(`${path} is not a translatable text`);
+			}
+		}
+	}
+}
+
+function checkOptions(
+	errors: string[],
+	at: string,
+	value: unknown,
+	field: ManifestConfigField,
+): void {
+	if (field.options === undefined) {
+		errors.push(`${at}: field "${field.id}" has no options`);
+		return;
+	}
+	if (!isObject(value)) {
+		errors.push(`${at} must be an object of labels by option value`);
+		return;
+	}
+	const values = new Set(field.options.map((option) => option.value));
+	for (const [optionValue, label] of Object.entries(value)) {
+		checkText(errors, `${at}.${optionValue}`, label, values.has(optionValue));
+	}
+}
+
+/** `exists`: whether the manifest has the original text this translates. */
+function checkText(
+	errors: string[],
+	at: string,
+	value: unknown,
+	exists: boolean,
+): void {
+	if (!exists) {
+		errors.push(`${at} translates a text the manifest does not have`);
+	} else if (typeof value !== 'string' || value === '') {
+		errors.push(`${at} must be a non-empty string`);
+	}
+}
+
+function isObject(value: unknown): value is Record<string, unknown> {
+	return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Whether SemVer `version` sorts below the release `minimum`; a version that
+ * is not SemVer does too, as Gety rejects it.
+ */
+export function versionBelow(version: string, minimum: string): boolean {
+	const parse = (text: string) =>
+		/^(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$/.exec(text);
+	const actual = parse(version);
+	const required = parse(minimum);
+	if (actual === null || required === null) {
+		return true;
+	}
+	for (let part = 1; part <= 3; part++) {
+		const difference = Number(actual[part]) - Number(required[part]);
+		if (difference !== 0) {
+			return difference < 0;
+		}
+	}
+	// A pre-release sorts below its release.
+	return actual[4] !== undefined;
 }
 
 if (import.meta.main) {

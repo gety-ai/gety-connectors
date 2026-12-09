@@ -16,7 +16,25 @@ export interface Manifest {
 	entry: string;
 	icon?: string;
 	description?: string;
+	/** The texts in other languages, by language tag (Gety's `RawTranslation`). */
+	translations?: Record<string, ManifestTranslation>;
 	[key: string]: unknown;
+}
+
+/** One language block of `translations`, laid out like the manifest. */
+export interface ManifestTranslation {
+	name?: string;
+	description?: string;
+	/** By config field `id`. */
+	fields?: Record<string, ManifestFieldTranslation>;
+}
+
+export interface ManifestFieldTranslation {
+	title?: string;
+	description?: string;
+	placeholder?: string;
+	/** Option labels by option `value`. */
+	options?: Record<string, string>;
 }
 
 export interface PackageJson {

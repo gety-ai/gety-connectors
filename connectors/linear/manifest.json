@@ -2,7 +2,7 @@
 	"id": "linear",
 	"name": "Linear",
 	"version": "0.2.2",
-	"min_gety_app_version": "0.7.0",
+	"min_gety_app_version": "0.8.1",
 	"entry": "dist/main.js",
 	"icon": "assets/linear.webp",
 	"description": "Indexes Linear issues as searchable markdown documents.",
@@ -38,5 +38,20 @@
 	"doc_link": {
 		"kind": "url",
 		"field": "url"
+	},
+	"translations": {
+		"zh-CN": {
+			"description": "将 Linear Issue 索引为可搜索的 Markdown 文档。",
+			"fields": {
+				"api_key": {
+					"title": "Linear API Key",
+					"description": "在 Linear 设置中创建个人 API Key。"
+				},
+				"index_comments": {
+					"title": "索引评论",
+					"description": "把 Linear Issue 的评论附加到每篇 Issue 的 Markdown 文档中。"
+				}
+			}
+		}
 	}
 }

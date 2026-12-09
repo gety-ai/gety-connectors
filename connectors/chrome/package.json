@@ -27,7 +27,7 @@
 		"id": "chrome",
 		"name": "Google Chrome",
 		"version": "0.2.2",
-		"min_gety_app_version": "0.7.0",
+		"min_gety_app_version": "0.8.1",
 		"entry": "dist/main.js",
 		"icon": "assets/chrome.svg",
 		"description": "Indexes Google Chrome bookmarks and browsing history from a local Chrome profile.",
@@ -132,6 +132,36 @@
 					"description": "Skip history entries that are not http(s) URLs (e.g. chrome://, file://, about:)."
 				}
 			]
+		},
+		"translations": {
+			"zh-CN": {
+				"description": "从本机 Chrome 的个人资料中索引书签和历史记录。",
+				"fields": {
+					"index_bookmarks": {
+						"title": "索引书签",
+						"description": "索引 Bookmarks 文件中的书签。"
+					},
+					"index_history": {
+						"title": "索引历史记录",
+						"description": "索引 History 数据库中访问过的网页。"
+					},
+					"history_range": {
+						"title": "历史记录时间范围",
+						"description": "索引多久以内的历史记录。选择要索引的时间范围，只索引在此范围内访问过的网页。",
+						"options": {
+							"7d": "最近 7 天",
+							"30d": "最近 30 天",
+							"90d": "最近 90 天",
+							"365d": "最近一年",
+							"all": "全部历史记录"
+						}
+					},
+					"history_skip_non_web": {
+						"title": "跳过非网页的历史记录",
+						"description": "跳过不是 http(s) URL 的历史记录（如 chrome://、file://、about:）。"
+					}
+				}
+			}
 		}
 	}
 }

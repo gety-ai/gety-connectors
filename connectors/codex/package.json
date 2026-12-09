@@ -27,7 +27,7 @@
 		"id": "codex_sessions",
 		"name": "Codex",
 		"version": "0.3.1",
-		"min_gety_app_version": "0.7.0",
+		"min_gety_app_version": "0.8.1",
 		"capabilities": [
 			"data-source"
 		],
@@ -75,6 +75,25 @@
 		"doc_link": {
 			"kind": "url",
 			"field": "url"
+		},
+		"translations": {
+			"zh-CN": {
+				"description": "将本机 Codex 会话的 JSONL 日志索引为可搜索的 Markdown 文档。",
+				"fields": {
+					"include_tool_calls": {
+						"title": "包含工具调用",
+						"description": "附上工具调用的简短摘要。工具的输出不会被索引。"
+					},
+					"include_archived_sessions": {
+						"title": "包含已归档会话",
+						"description": "同时索引本机 archived_sessions 目录下的 JSONL 文件。"
+					},
+					"include_subagents": {
+						"title": "包含子智能体会话",
+						"description": "同时索引 Codex 在其他会话中以子智能体身份启动的会话。"
+					}
+				}
+			}
 		}
 	}
 }

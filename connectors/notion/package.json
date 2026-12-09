@@ -27,7 +27,7 @@
 		"id": "notion",
 		"name": "Notion",
 		"version": "0.2.2",
-		"min_gety_app_version": "0.7.0",
+		"min_gety_app_version": "0.8.1",
 		"permissions": {
 			"net": [
 				"api.notion.com"
@@ -60,6 +60,17 @@
 					"description": "Notion API token. Use an internal connection token from the Notion Developer portal (grant it access to the pages to index via Add connections), or a personal access token from notion.so/developers/tokens (PATs expire and must be rotated)."
 				}
 			]
+		},
+		"translations": {
+			"zh-CN": {
+				"description": "索引已授权给你的 Notion 集成访问的页面，并转为 Markdown。",
+				"fields": {
+					"personal_access_token": {
+						"title": "个人访问令牌",
+						"description": "Notion API 令牌。可以用 Notion 开发者门户中内部连接的令牌（通过“添加连接”授予它要索引的页面的访问权限），也可以用 notion.so/developers/tokens 中的个人访问令牌（个人访问令牌会过期，需要定期更换）。"
+					}
+				}
+			}
 		}
 	}
 }

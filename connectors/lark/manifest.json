@@ -2,7 +2,7 @@
 	"id": "feishu",
 	"name": "Feishu",
 	"version": "0.3.1",
-	"min_gety_app_version": "0.7.0",
+	"min_gety_app_version": "0.8.1",
 	"capabilities": ["data-source"],
 	"entry": "dist/main.js",
 	"icon": "assets/lark.svg",
@@ -53,5 +53,32 @@
 				"description": "首次同步回填多少天的聊天记录,之后为增量同步。"
 			}
 		]
+	},
+	"translations": {
+		"en": {
+			"description": "Indexes Feishu cloud documents and chat history through the lark-cli signed in on this computer.",
+			"fields": {
+				"index_chat_history": {
+					"title": "Index chat history",
+					"description": "Index group and direct messages. Turn this off to index cloud documents only; chat history already indexed is removed."
+				},
+				"chat_grouping": {
+					"title": "Chat history grouping",
+					"description": "Group each conversation into searchable documents by week, by day, or not at all (one document per conversation for the whole lookback window). Changing this deletes and re-indexes all chat history.",
+					"options": {
+						"week": "By week",
+						"day": "By day",
+						"chat": "No grouping (one document per conversation in the lookback window)"
+					}
+				},
+				"chat_history_days": {
+					"title": "Chat history lookback (days)",
+					"description": "How many days of chat history the first sync backfills; later syncs are incremental."
+				}
+			}
+		},
+		"zh-CN": {
+			"name": "飞书"
+		}
 	}
 }

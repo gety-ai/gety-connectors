@@ -1,5 +1,5 @@
 {
-  "package": "hks-netease-mail",
-  "version": "0.2.7",
-  "author": { "github": "qxjedtz" }
+	"package": "hks-netease-mail",
+	"version": "0.2.8",
+	"author": { "github": "qxjedtz" }
 }

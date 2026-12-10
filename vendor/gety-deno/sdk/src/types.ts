@@ -118,6 +118,20 @@ export type RawDocLinkKind =
   "url" | "file";
 
 /**
+ * Author-facing translation of one config field. Only texts the field has
+ * are shown.
+ */
+export type RawFieldTranslation = {
+  title?: string | null;
+  description?: string | null;
+  placeholder?: string | null;
+  /**
+   * Dropdown option labels by option `value`.
+   */
+  options?: Partial<{ [key in string]: string }> | null;
+};
+
+/**
  * Author-facing field-type names. Maps to [`crate::FormFieldType`] in
  * the runtime crate's manifest parser.
  */
@@ -178,6 +192,14 @@ export type RawManifest = {
    * release synced; Gety then resyncs on upgrade. Defaults to 1.
    */
   sync_version?: number | null;
+  /**
+   * Translations of the name, the description and the config fields'
+   * texts by BCP 47 language tag, such as `zh-CN`; each block matches
+   * fields by `id` and options by `value`. Gety shows the block closest to
+   * its UI language and the original text wherever a translation is
+   * missing or malformed. Requires `min_gety_app_version` 0.8.1 or newer.
+   */
+  translations?: Partial<{ [key in string]: RawTranslation }>;
 };
 
 export type RawNetEntry = string | RawConfigFieldRef;
@@ -292,6 +314,19 @@ export type RawSchema = {
  * A `read` path that only applies on the listed operating systems.
  */
 export type RawScopedRead = { path: string; os: PermissionOs[] };
+
+/**
+ * Author-facing language block. Every entry is optional; a missing one shows
+ * the original text.
+ */
+export type RawTranslation = {
+  name?: string | null;
+  description?: string | null;
+  /**
+   * Config field translations by field `id`.
+   */
+  fields?: Partial<{ [key in string]: RawFieldTranslation }> | null;
+};
 
 export type RunnerLogLevel = "debug" | "info" | "warn" | "error";
 

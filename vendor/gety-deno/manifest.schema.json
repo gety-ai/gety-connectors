@@ -99,6 +99,13 @@
       "format": "uint32",
       "minimum": 1
     },
+    "translations": {
+      "description": "Translations of the name, the description and the config fields'\ntexts by BCP 47 language tag, such as `zh-CN`; each block matches\nfields by `id` and options by `value`. Gety shows the block closest to\nits UI language and the original text wherever a translation is\nmissing or malformed. Requires `min_gety_app_version` 0.8.1 or newer.",
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/RawTranslation"
+      }
+    },
     "version": {
       "type": "string"
     }
@@ -278,6 +285,41 @@
           "const": "url"
         }
       ]
+    },
+    "RawFieldTranslation": {
+      "description": "Author-facing translation of one config field. Only texts the field has\nare shown.",
+      "type": "object",
+      "properties": {
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "options": {
+          "description": "Dropdown option labels by option `value`.",
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "placeholder": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
     },
     "RawFieldType": {
       "description": "Author-facing field-type names. Maps to [`crate::FormFieldType`] in\nthe runtime crate's manifest parser.",
@@ -492,6 +534,35 @@
         "path",
         "os"
       ]
+    },
+    "RawTranslation": {
+      "description": "Author-facing language block. Every entry is optional; a missing one shows\nthe original text.",
+      "type": "object",
+      "properties": {
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "fields": {
+          "description": "Config field translations by field `id`.",
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": {
+            "$ref": "#/$defs/RawFieldTranslation"
+          }
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
     }
   }
 }

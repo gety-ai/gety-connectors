@@ -1,5 +1,7 @@
 {
 	"package": "xiaolv-gety-bilibili",
-	"version": "0.1.2",
-	"author": { "github": "xiaolv-suite" }
+	"version": "0.2.0",
+	"author": {
+		"github": "xiaolv-suite"
+	}
 }

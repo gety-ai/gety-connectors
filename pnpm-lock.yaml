@@ -18,6 +18,8 @@ importers:
 
   connectors/codex: {}
 
+  connectors/gmail: {}
+
   connectors/lark: {}
 
   connectors/linear: {}

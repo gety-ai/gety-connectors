@@ -6,6 +6,7 @@
 		"./connectors/chrome",
 		"./connectors/notion",
 		"./connectors/lark",
+		"./connectors/gmail",
 		"./packages/utils",
 		"./packages/testing"
 	],

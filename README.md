@@ -13,6 +13,7 @@ and installable with "Install from npm" in Gety or
 | Google Chrome | `connectors/chrome`      | `@gety-connectors/chrome`      | `chrome`         |
 | Notion        | `connectors/notion`      | `@gety-connectors/notion`      | `notion`         |
 | Feishu        | `connectors/lark`        | `@gety-connectors/lark`        | `feishu`         |
+| Gmail         | `connectors/gmail`       | `@gety-connectors/gmail`       | `gmail`          |
 
 A connector's directory name is its short name, and its npm package name is
 `@gety-connectors/<short>`. The manifest `id` is independent of both: Gety uses

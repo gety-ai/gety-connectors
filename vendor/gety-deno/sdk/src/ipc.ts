@@ -1,3 +1,4 @@
+import { isOAuthUnauthorized } from "./oauth.ts";
 import type {
   DeniedPermission,
   JsonValue,
@@ -174,11 +175,13 @@ function writeFrame(bytes: Uint8Array): void {
 export function errorMessage(error: unknown): RunnerMessage {
   if (error instanceof Error) {
     const permission = permissionDenial(error);
+    const unauthorized = isOAuthUnauthorized(error, MAX_CAUSE_DEPTH);
     return {
       type: "error",
       message: redactString(error.message),
       stack: error.stack === undefined ? undefined : redactString(error.stack),
       ...(permission && { permission }),
+      ...(unauthorized && { auth: "unauthorized" as const }),
     };
   }
   return { type: "error", message: redactString(String(error)) };
@@ -224,6 +227,13 @@ export function setConsoleRedactionConfig(
   config: Record<string, unknown>,
 ): void {
   collectSensitiveValues(config);
+}
+
+/** Redact `value` from every later log and error message. */
+export function addRedactedValue(value: string): void {
+  if (value) {
+    sensitiveValues.add(value);
+  }
 }
 
 export function installConsoleLogRedirect(): void {

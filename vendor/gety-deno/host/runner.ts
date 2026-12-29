@@ -3,6 +3,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import type { Connector, PollResult } from "@gety-ai/connector-sdk";
 import {
+  addRedactedValue,
   errorMessage,
   installConsoleLogRedirect,
   pollDoneMessage,
@@ -10,13 +11,14 @@ import {
   writePollResultMessages,
   writeRunnerMessage,
 } from "../sdk/src/ipc.ts";
+import { createOAuthAccess, type OAuthAccess } from "../sdk/src/oauth.ts";
 import { readStartFrame } from "./start_frame.ts";
 
 // Must match libs/gety-deno-connectors/src/runtime.rs
 // `DENO_CONNECTOR_PROTOCOL_VERSION`. Exact string equality only — no SemVer
 // negotiation and no tolerance for unknown versions.
 // Keep in sync: libs/gety-deno-connectors/tests/protocol_version_sync.rs
-const BUNDLED_PROTOCOL_VERSION = "0.2.0";
+const BUNDLED_PROTOCOL_VERSION = "0.3.0";
 // How long a poll may run between event-loop turns that let a pending cancel
 // (stdin EOF, SIGTERM) be observed. This gives periodic opportunities to see
 // cancel between poll results, not a wall-clock guarantee: a single long
@@ -35,6 +37,7 @@ type ConnectorInternals = Connector & {
   signal: AbortSignal;
   dataDir: string;
   homeDir: string;
+  oauth: OAuthAccess | null;
 };
 
 let exiting = false;
@@ -60,6 +63,9 @@ try {
   const config = expectConfigObject(startFrame.config);
 
   setConsoleRedactionConfig(config);
+  if (startFrame.oauth) {
+    addRedactedValue(startFrame.oauth.access_token);
+  }
 
   const controller = new AbortController();
   // Cross-platform primary cancel contract: host closes stdin after StartFrame
@@ -99,6 +105,12 @@ try {
   internals.signal = controller.signal;
   internals.dataDir = startFrame.data_dir;
   internals.homeDir = startFrame.home_dir;
+  internals.oauth = startFrame.oauth
+    ? createOAuthAccess(
+      startFrame.oauth.access_token,
+      new Date(startFrame.oauth.expires_at),
+    )
+    : null;
 
   if (controller.signal.aborted) {
     Deno.exit(0);

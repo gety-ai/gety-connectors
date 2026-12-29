@@ -78,8 +78,12 @@ export interface GmailState {
 	/** Settings in effect, to notice changes. */
 	applied: { backfill_range: string; skip_promotions_social: boolean };
 	index_log: LogPointer;
-	/** A history record handled partway: its id and how many actions are done. */
-	history_partial: null | { record_id: string; done: number };
+	/**
+	 * A history record handled partway: its id and the last message id done.
+	 * Actions run in message id order, so resuming skips ids up to it; an id,
+	 * unlike a count, does not shift when the label list changes the actions.
+	 */
+	history_partial: null | { record_id: string; done_through: string };
 	job: null | GmailJob;
 }
 
@@ -360,6 +364,18 @@ class SyncRun {
 		job: GmailJob,
 	): AsyncGenerator<PollResult, boolean, unknown> {
 		const { client } = this.init;
+		if (
+			job.kind === 'initial' && job.start_history_id === null &&
+			this.log.deleteCandidates().length > 0
+		) {
+			// No committed starting point, yet an earlier poll that failed may
+			// have written documents; a history id taken now would never show
+			// what changed to them since. Reconcile everything instead, over the
+			// same range.
+			log.info('resync scheduled', { reason: 'uncommitted documents' });
+			job.kind = 'resync';
+			job.step = 'enumerate';
+		}
 		if (job.kind !== 'extend' && job.start_history_id === null) {
 			// Taken before listing, so changes made while the job runs are
 			// replayed from history afterwards.
@@ -509,11 +525,20 @@ class SyncRun {
 				if (BigInt(record.id) <= BigInt(this.state.history_id!)) {
 					continue;
 				}
-				const actions = actionsOf(record, this.scope, userLabelIds);
 				const partial = this.state.history_partial;
-				let done = partial?.record_id === record.id
-					? Math.min(partial.done, actions.length)
-					: 0;
+				const doneThrough = partial?.record_id === record.id
+					? partial.done_through
+					: null;
+				const actions = actionsOf(record, this.scope, userLabelIds).filter((
+					a,
+				) => doneThrough === null || a.id > doneThrough);
+				let done = 0;
+				const savePartial = () => {
+					const through = done > 0 ? actions[done - 1].id : doneThrough;
+					this.state.history_partial = through === null
+						? null
+						: { record_id: record.id, done_through: through };
+				};
 				while (done < actions.length) {
 					const chunk = nextChunk(
 						actions,
@@ -526,7 +551,7 @@ class SyncRun {
 						a.kind === 'fetch' && !fetched.has(a.id)
 					).map((a) => a.id);
 					if (chunk.length === 0 || !budget.canFetch(toFetch.length)) {
-						this.state.history_partial = { record_id: record.id, done };
+						savePartial();
 						return 'budget';
 					}
 					const { results } = await fetchMessages(
@@ -556,7 +581,7 @@ class SyncRun {
 					);
 					done += finished;
 					if (finished < chunk.length) {
-						this.state.history_partial = { record_id: record.id, done };
+						savePartial();
 						return 'budget';
 					}
 				}

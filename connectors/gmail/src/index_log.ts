@@ -141,17 +141,20 @@ export class IndexLog {
 	}
 
 	/**
-	 * Writes the next generation holding every id not deleted (confirmed ids
-	 * as `+`, the rest as `?`) and returns the pointer the final state must
-	 * carry. Call only after the poll's last document batch: if the state is
-	 * not committed, the next poll still reads this generation.
+	 * Writes the next generation holding every id not deleted and returns the
+	 * pointer the final state must carry. Call only after the poll's last
+	 * document batch. The new generation is read only if that state commits,
+	 * which means this whole poll succeeded, so this poll's `+` lines are
+	 * written as confirmed; ids still uncertain (`?`) stay `?`. If the state is
+	 * not committed, the next poll reads the old generation and deletes this
+	 * file.
 	 */
 	async compact(): Promise<LogPointer> {
 		const gen = this.gen + 1;
 		let text = '';
 		for (const [id, entry] of this.entries) {
 			if (entry.op !== '-') {
-				text += `${entry.op === '+' && entry.committed ? '+' : '?'}${id}\n`;
+				text += `${entry.op}${id}\n`;
 			}
 		}
 		const data = encoder.encode(text);

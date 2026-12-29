@@ -79,13 +79,14 @@ Deno.test('compaction writes the next generation and keeps the old one intact', 
 	await reopened.append([['+', 'e']]);
 	const next = await reopened.compact();
 	assert.equal(next.gen, 1);
-	assert.equal(await read(dir, logFileName(1)), '+a\n+c\n?d\n?e\n');
-	assert.equal(next.committed_bytes, '+a\n+c\n?d\n?e\n'.length);
+	assert.equal(await read(dir, logFileName(1)), '+a\n+c\n?d\n+e\n');
+	assert.equal(next.committed_bytes, '+a\n+c\n?d\n+e\n'.length);
 	// The previous generation is untouched until a state points past it.
 	assert.match(await read(dir, logFileName(0)), /^\+a\n-b\n\+c\n\+d\n/);
 	const compacted = (await IndexLog.open(dir, next)).log;
 	assert.equal(compacted.status('a'), 'confirmed');
-	assert.equal(compacted.status('e'), 'maybe');
+	assert.equal(compacted.status('e'), 'confirmed');
+	assert.equal(compacted.status('d'), 'maybe');
 	assert.equal(compacted.status('b'), undefined);
 });
 

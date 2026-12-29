@@ -280,7 +280,10 @@ Deno.test('one history record larger than the budget resumes without gaps', asyn
 
 	await h.pollOk({ options: { maxMessages: 2 } });
 	assert.deepEqual(h.gets(), ['m0001', 'm0002']);
-	assert.deepEqual(h.typed.history_partial, { record_id: record, done: 2 });
+	assert.deepEqual(h.typed.history_partial, {
+		record_id: record,
+		done_through: 'm0002',
+	});
 	assert.notEqual(h.typed.history_id, record);
 
 	await h.pollOk({ options: { maxMessages: 2 } });
@@ -519,4 +522,47 @@ Deno.test('logs never contain message content or addresses', async () => {
 	}
 	assert.ok(lines.length > 0);
 	assert.doesNotMatch(lines.join('\n'), /SECRET|example\.com|ya29/);
+});
+
+Deno.test('a failed first poll is reconciled, so mail deleted before the retry goes', async () => {
+	const h = await Harness.create();
+	addMany(h, 1, 3);
+	h.fake.intercept = (r) =>
+		r.call === 'history.list'
+			? errorResponse(400, 'failedPrecondition')
+			: undefined;
+	const failed = await h.poll();
+	assert.equal(failed.outcome, 'error');
+	assert.equal(h.state, null);
+	assert.deepEqual(h.ids(), ['m0001', 'm0002', 'm0003']);
+	h.fake.intercept = undefined;
+	h.fake.remove('m0002');
+	await h.pollOk();
+	await h.pollOk();
+	assert.equal(h.typed.history_id, String(h.fake.historyId));
+	assert.deepEqual(h.ids(), ['m0001', 'm0003']);
+	// The reconciliation keeps the chosen range rather than all mail.
+	assert.notEqual(h.typed.covered_after, null);
+});
+
+Deno.test('a record resumed after its user label is deleted skips nothing', async () => {
+	const h = await Harness.create();
+	addMany(h, 1, 2);
+	await h.pollOk();
+	h.fake.relabel('m0001', ['Label_1']);
+	h.fake.messages.get('m0002')!.labelIds.push('TRASH');
+	const record = h.fake.history.at(-1)!;
+	(record.labelsAdded as unknown[]).push({
+		message: { id: 'm0002' },
+		labelIds: ['TRASH'],
+	});
+	await h.pollOk({ options: { maxMessages: 1 } });
+	assert.deepEqual(h.typed.history_partial, {
+		record_id: record.id,
+		done_through: 'm0001',
+	});
+	h.fake.labels = h.fake.labels.filter((l) => l.id !== 'Label_1');
+	await h.pollOk();
+	assert.equal(h.typed.history_id, String(h.fake.historyId));
+	assert.deepEqual(h.ids(), ['m0001']);
 });

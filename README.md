@@ -120,8 +120,11 @@ from the manifest `permissions` (a manifest without `permissions` runs
 unrestricted, as in Gety), and Gety's state semantics: the state is committed
 only when the poll ends successfully. Try a `permissions` value before putting
 it in the manifest with `--permissions '<json>'`; `--full-access` runs
-unrestricted, `--deno <path>` picks the Deno binary. See
-`deno task runner -- --help`.
+unrestricted, `--deno <path>` picks the Deno binary. A connector whose manifest
+declares `oauth` needs an access token: put it in `.env` under a name of your
+choice and pass `--oauth-token-env <name>` (`--oauth-expires-in <seconds>` sets
+the expiry it reports, 3600 by default); the runner hands it to the connector as
+`this.oauth` and redacts it from logs. See `deno task runner -- --help`.
 
 ## Versions and manifests
 

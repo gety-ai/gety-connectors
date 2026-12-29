@@ -29,6 +29,10 @@ import type {
 	WireDocUpdate,
 } from '../vendor/gety-deno/sdk/src/types.ts';
 import {
+	assertStartFrameBudget,
+	LARGEST_START_FRAME_OAUTH,
+} from '../packages/testing/src/mod.ts';
+import {
 	deriveLaunch,
 	type LaunchPlan,
 	type ParsedPermissions,
@@ -225,6 +229,13 @@ async function main(): Promise<number> {
 					tally.batches += 1;
 					// An omitted `state` keeps the previous one; `null` replaces it.
 					if (message.state !== undefined) {
+						// Gety rejects a state the next poll could not replay, budgeting
+						// an OAuth connector for the largest token.
+						assertStartFrameBudget(config, message.state, {
+							dataDir: dirs.data,
+							homeDir: homedir(),
+							oauth: oauthToken === null ? null : LARGEST_START_FRAME_OAUTH,
+						});
 						tally.state = message.state;
 					}
 					for (const update of message.updates) {
@@ -388,7 +399,17 @@ async function runPoll(
 				outcome = { kind: 'error', message: errorText(message) };
 				break;
 			}
-			await onMessage(message);
+			try {
+				await onMessage(message);
+			} catch (error) {
+				// The host fails the poll; stop the process like it does.
+				outcome = {
+					kind: 'error',
+					message: error instanceof Error ? error.message : String(error),
+				};
+				child.kill('SIGKILL');
+				break;
+			}
 		}
 	} catch (error) {
 		// Unreadable output: stop the process instead of leaving it blocked on

@@ -170,3 +170,61 @@ export default class Fixture extends Connector {
 		await Deno.remove(dir, { recursive: true });
 	}
 });
+
+Deno.test('a state the next poll could not replay fails the poll', async () => {
+	const dir = await Deno.makeTempDir({ prefix: 'dev-runner-test-' });
+	try {
+		await Deno.mkdir(join(dir, 'dist'));
+		// Fits next to an 8-byte token, not next to the largest one.
+		await Deno.writeTextFile(
+			join(dir, 'dist/main.js'),
+			`import { Connector } from '@gety-ai/connector-sdk';
+export default class Fixture extends Connector {
+	async *poll() {
+		yield { updates: [], state: 'x'.repeat(16 * 1024 * 1024 - 4096) };
+	}
+}
+`,
+		);
+		const run = async (oauth: boolean) => {
+			await Deno.writeTextFile(
+				join(dir, 'manifest.json'),
+				JSON.stringify({
+					id: 'fixture',
+					version: '0.0.1',
+					entry: 'dist/main.js',
+					permissions: {},
+					...(oauth ? { oauth: {} } : {}),
+				}),
+			);
+			const output = await new Deno.Command(Deno.execPath(), {
+				args: [
+					'run',
+					'-A',
+					devRunner,
+					'--deno',
+					Deno.execPath(),
+					'--reset-state',
+					'--state',
+					join(dir, 'state.json'),
+					'--out-dir',
+					join(dir, 'runs'),
+					...(oauth ? ['--oauth-token-env', 'FIXTURE_TOKEN'] : []),
+				],
+				cwd: dir,
+				env: { FIXTURE_TOKEN: 'ya29.tok' },
+				stdin: 'null',
+				stdout: 'null',
+				stderr: 'piped',
+			}).output();
+			return new TextDecoder().decode(output.stderr);
+		};
+		const plain = await run(false);
+		assert.match(plain, /state committed/);
+		const withOAuth = await run(true);
+		assert.match(withOAuth, /StartFrame exceeded max size/);
+		assert.match(withOAuth, /state not committed/);
+	} finally {
+		await Deno.remove(dir, { recursive: true });
+	}
+});

@@ -15,6 +15,7 @@
 import {
 	Connector,
 	type DocUpdate,
+	type OAuthAccess,
 	type PollResult,
 } from '@gety-ai/connector-sdk';
 import { Budget, type BudgetLimits, DEFAULT_BUDGET } from './budget.ts';
@@ -42,7 +43,6 @@ import {
 	seenFileName,
 } from './index_log.ts';
 import { log } from './log.ts';
-import { type OAuthAccess, oauthOf } from './oauth.ts';
 import { DeadlineError, RateLimiter } from './rate.ts';
 import { renderMessage } from './render.ts';
 
@@ -129,7 +129,7 @@ export default class GmailConnector
 	}
 
 	override onLoad(): void {
-		const access = oauthOf(this);
+		const access = this.oauth;
 		if (access === null) {
 			throw new Error(
 				'Gety did not provide an OAuth access token; reconnect the Gmail account',

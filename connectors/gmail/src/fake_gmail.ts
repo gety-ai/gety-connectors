@@ -3,10 +3,10 @@
 // changes made through `add`, `remove` and `relabel`. Records every request.
 // Tests only; nothing imports it from src/index.ts.
 
+import type { OAuthAccess } from '@gety-ai/connector-sdk';
 import { jsonResponse } from '@gety-connectors/testing';
 import { FakeClock } from './clock.ts';
 import type { GmailLabel, GmailPart } from './gmail.ts';
-import type { OAuthAccess } from './oauth.ts';
 
 export interface FakeMessage {
 	id: string;

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { OAuthUnauthorizedError } from '@gety-ai/connector-sdk';
 import { jsonResponse } from '@gety-connectors/testing';
 import { errorResponse, FakeGmail, textMessage } from './fake_gmail.ts';
 import {
@@ -9,10 +10,6 @@ import {
 	GmailShapeError,
 } from './gmail.ts';
 import { DeadlineError, RateLimiter } from './rate.ts';
-
-class OAuthUnauthorizedError extends Error {
-	override name = 'OAuthUnauthorizedError';
-}
 
 function client(
 	fake: FakeGmail,
@@ -105,7 +102,7 @@ Deno.test('network errors are retried', async () => {
 
 Deno.test('401 from the SDK propagates unchanged and is not retried', async () => {
 	const fake = new FakeGmail();
-	const thrown = new OAuthUnauthorizedError('unauthorized');
+	const thrown = new OAuthUnauthorizedError();
 	let calls = 0;
 	const api = client(fake, {
 		fetch: () => {

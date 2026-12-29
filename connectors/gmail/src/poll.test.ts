@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
-import type { DocUpdate } from '@gety-ai/connector-sdk';
+import {
+	type DocUpdate,
+	type OAuthAccess,
+	OAuthUnauthorizedError,
+} from '@gety-ai/connector-sdk';
 import { type PollRun, runPoll } from '@gety-connectors/testing';
 import { errorResponse, FakeGmail, textMessage } from './fake_gmail.ts';
 import GmailConnector, { type GmailState, type SyncOptions } from './index.ts';
@@ -11,7 +15,7 @@ interface PollInit {
 	config?: Record<string, unknown>;
 	options?: Partial<SyncOptions>;
 	expiresInMs?: number;
-	oauth?: unknown;
+	oauth?: OAuthAccess | null;
 }
 
 /** One test's mailbox, Gety index and dataDir across polls. */
@@ -35,10 +39,8 @@ class Harness {
 			random: () => 0.5,
 			newJobId: () => `job${++this.jobs}`,
 		});
-		(connector as unknown as { oauth: unknown }).oauth = 'oauth' in init
-			? init.oauth
-			: this.fake.access(init.expiresInMs);
 		const run = await runPoll(connector, {
+			oauth: 'oauth' in init ? init.oauth : this.fake.access(init.expiresInMs),
 			config: {
 				backfill_range: '365',
 				skip_promotions_social: true,
@@ -488,10 +490,7 @@ Deno.test('without OAuth access the poll fails clearly', async () => {
 
 Deno.test('401 from the SDK fails the poll with the same error', async () => {
 	const h = await Harness.create();
-	class OAuthUnauthorizedError extends Error {
-		override name = 'OAuthUnauthorizedError';
-	}
-	const thrown = new OAuthUnauthorizedError('unauthorized');
+	const thrown = new OAuthUnauthorizedError();
 	const run = await h.poll({
 		oauth: {
 			accessToken: 'x',

@@ -6,9 +6,9 @@ registers their own Google OAuth client ([SETUP.md](SETUP.md),
 [中文](SETUP.zh-CN.md)).
 
 > Status: waiting for Gety's connector OAuth framework. The manifest's `oauth`
-> block needs Gety 0.8.0, and the vendored SDK does not have `this.oauth` yet,
-> so `src/oauth.ts` mirrors the framework's interface until `vendor/gety-deno`
-> is synced to a Gety release that has it. Tests use a fake Gmail API.
+> block needs Gety 0.8.0, and `vendor/gety-deno` is synced to an unreleased Gety
+> commit that adds `this.oauth`; it must be re-synced to the release before
+> publishing. Tests use a fake Gmail API.
 
 ## Scope
 
@@ -63,7 +63,6 @@ registers their own Google OAuth client ([SETUP.md](SETUP.md),
 - `src/filter.ts`: sync scope; `src/render.ts`, `src/html.ts`: message to
   markdown.
 - `src/index_log.ts`: the id log and resync enumeration files in `dataDir`.
-- `src/oauth.ts`: the framework's OAuth access interface (temporary).
 - `src/fake_gmail.ts`: in-memory Gmail API for tests.
 
 ## Build

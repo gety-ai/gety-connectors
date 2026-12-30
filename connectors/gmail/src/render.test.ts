@@ -57,7 +57,7 @@ Deno.test('renders headers, labels and body as markdown', () => {
 	assert.equal(doc.doc_updated_at, '2026-12-01T00:01:00.000Z');
 	assert.match(
 		doc.content!,
-		/^\*\*From:\*\* Zhang San <zhang@example\.com> {2}\n/,
+		/^\*\*From:\*\* Zhang San \\<zhang@example\.com> {2}\n/,
 	);
 	assert.match(doc.content!, /\*\*To:\*\* me@example\.com/);
 	assert.match(doc.content!, /\*\*Labels:\*\* Project A, 发票/);
@@ -78,18 +78,36 @@ Deno.test('an empty subject gets a placeholder title', () => {
 	assert.equal(doc.title, NO_SUBJECT);
 });
 
-Deno.test('alternative prefers text/plain; HTML-only is converted', () => {
-	const alt = part('multipart/alternative', undefined, {
-		parts: [part('text/plain', 'plain text'), part('text/html', '<p>html</p>')],
-	});
-	assert.equal(extractBody(alt).text, 'plain text');
+Deno.test('alternative prefers the HTML version, converted to markdown', () => {
 	const html = part(
 		'text/html',
 		'<style>p{}</style><script>x()</script><p>Hello <b>world</b> <a href="https://example.com/x">link</a></p><img src="cid:1">',
 	);
-	const text = extractBody(html).text;
-	assert.match(text, /Hello world link \[https:\/\/example\.com\/x\]/);
-	assert.doesNotMatch(text, /p\{\}|x\(\)|cid:/);
+	const alt = part('multipart/alternative', undefined, {
+		parts: [part('text/plain', 'plain text'), html],
+	});
+	assert.equal(
+		extractBody(alt).text,
+		'Hello **world** [link](https://example.com/x)',
+	);
+	// HTML inside multipart/related, followed by a calendar alternative.
+	const related = part('multipart/alternative', undefined, {
+		parts: [
+			part('text/plain', 'plain text'),
+			part('multipart/related', undefined, {
+				parts: [part('text/html', '<p>rich</p>')],
+			}),
+			part('text/calendar', 'BEGIN:VCALENDAR'),
+		],
+	});
+	assert.equal(extractBody(related).text, 'rich');
+	const plainOnly = part('multipart/alternative', undefined, {
+		parts: [part('text/plain', '    indented *text*')],
+	});
+	assert.equal(
+		extractBody(plainOnly).text,
+		'\u00a0\u00a0\u00a0\u00a0indented \\*text\\*',
+	);
 });
 
 Deno.test('mixed lists attachments and concatenates text', () => {
@@ -147,7 +165,7 @@ Deno.test('forwarded messages are expanded', () => {
 	const text = extractBody(mixed).text;
 	assert.match(
 		text,
-		/see below\n\n---------- Forwarded message ----------\nFrom: Li Si <li@example\.com>\nSubject: Original\n\ninner body/,
+		/see below\n\n\\---------- Forwarded message ---------- {2}\nFrom: Li Si \\<li@example\.com> {2}\nSubject: Original\n\ninner body/,
 	);
 });
 
@@ -216,4 +234,28 @@ Deno.test('truncates oversized bodies and notes unfetched ones', () => {
 		body: { size: 30_000_000, attachmentId: 'big' },
 	};
 	assert.match(extractBody(large).text, /too large; not fetched/);
+});
+
+Deno.test('alternative keeps readable plain text when HTML has no visible text', () => {
+	const alt = part('multipart/alternative', undefined, {
+		parts: [
+			part('text/plain', 'Invoice *42*'),
+			part('multipart/related', undefined, {
+				parts: [part('text/html', '<img src="cid:banner">')],
+			}),
+		],
+	});
+	assert.equal(extractBody(alt).text, 'Invoice \\*42\\*');
+});
+
+Deno.test('alternative keeps inline plain text when HTML must be fetched', () => {
+	const alt = part('multipart/alternative', undefined, {
+		parts: [
+			part('text/plain', 'Invoice 42'),
+			part('text/html', undefined, {
+				body: { attachmentId: 'part2', size: 2000000 },
+			}),
+		],
+	});
+	assert.equal(extractBody(alt).text, 'Invoice 42');
 });

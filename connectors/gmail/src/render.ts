@@ -1,21 +1,27 @@
 // A `format=full` Gmail message → one Gety markdown document.
 //
-// The body is the message's readable text: in multipart/alternative the
-// text/plain part, else text/html converted to text; multipart/mixed parts in
-// order; forwarded messages (message/rfc822) expanded. Attachments are listed
-// by name, type and size and never downloaded.
+// The body is markdown: in multipart/alternative the HTML version converted
+// (the plain text version when the HTML has no text); multipart/mixed parts in
+// order; forwarded messages (message/rfc822) expanded. Plain text is escaped
+// so it shows as written. Attachments are listed by name, type and size and
+// never downloaded.
 
 import type { DocUpdate } from '@gety-ai/connector-sdk';
 import { clampUtf8 } from '@gety-connectors/utils/text';
 import type { GmailMessage, GmailPart } from './gmail.ts';
-import { htmlToText } from './html.ts';
+import {
+	escapeMarkdown,
+	htmlToMarkdown,
+	plainTextToMarkdown,
+	trimBlankLines,
+} from './html.ts';
 
 export const DOC_TYPE = 'gmail:message';
 /** Body text kept per message, in UTF-8 bytes. */
 export const MAX_BODY_BYTES = 1024 * 1024;
 export const NO_SUBJECT = '(no subject)';
 const TRUNCATED_NOTICE = '\n\n[Message body truncated]';
-const BODY_NOT_FETCHED = '[Message body too large; not fetched]';
+const BODY_NOT_FETCHED = '\\[Message body too large; not fetched\\]';
 
 export interface RenderContext {
 	/** The mailbox address, for the `authuser` of links. */
@@ -48,7 +54,7 @@ export function renderMessage(
 	const field = (name: string, value: string | undefined) => {
 		const text = value?.replace(/\s+/g, ' ').trim();
 		if (text) {
-			lines.push(`**${name}:** ${text}`);
+			lines.push(`**${name}:** ${escapeMarkdown(text)}`);
 		}
 	};
 	field('From', from);
@@ -64,8 +70,9 @@ export function renderMessage(
 			})`
 		).join('; '),
 	);
-	const text = clampUtf8(body.text.trim(), MAX_BODY_BYTES, TRUNCATED_NOTICE)
-		.content;
+	const text =
+		clampUtf8(trimBlankLines(body.text), MAX_BODY_BYTES, TRUNCATED_NOTICE)
+			.content;
 	const content = lines.join('  \n') + (text ? `\n\n${text}` : '') + '\n';
 
 	return {
@@ -160,14 +167,32 @@ function walk(
 		return;
 	}
 	if (type === 'multipart/alternative') {
-		const children = part.parts ?? [];
-		const plain = children.find((child) =>
-			child.mimeType === 'text/plain' && !isAttachment(child, false)
+		const candidates = (part.parts ?? []).filter((child) =>
+			!isAttachment(child, false)
 		);
-		// Without a plain part, the last alternative is the richest one.
-		const chosen = plain ?? children.at(-1);
+		// The HTML version (alone or inside multipart/related) when it has text,
+		// else the plain one; failing both, whichever says anything (such as
+		// the not-fetched note), the last alternative being the richest.
+		const rendered = candidates.map((child) => {
+			const texts: string[] = [];
+			const attachments: Attachment[] = [];
+			walk(child, texts, attachments, inRelated);
+			return { child, texts, attachments };
+		});
+		const readable = (r: (typeof rendered)[number]) =>
+			r.texts.some((text) => text !== BODY_NOT_FETCHED);
+		const chosen = rendered.findLast((r) =>
+			containsHtml(r.child) && readable(r)
+		) ??
+			rendered.find((r) => r.child.mimeType === 'text/plain' && readable(r)) ??
+			rendered.findLast(readable) ??
+			rendered.findLast((r) =>
+				r.texts.length > 0
+			) ??
+			rendered.at(-1);
 		if (chosen) {
-			walk(chosen, texts, attachments, inRelated);
+			texts.push(...chosen.texts);
+			attachments.push(...chosen.attachments);
 		}
 		return;
 	}
@@ -187,7 +212,7 @@ function walk(
 				lines.push(`${name[0].toUpperCase()}${name.slice(1)}: ${value}`);
 			}
 		}
-		texts.push(lines.join('\n'));
+		texts.push(plainTextToMarkdown(lines.join('\n')));
 		for (const child of inner) {
 			walk(child, texts, attachments, false);
 		}
@@ -206,10 +231,18 @@ function walk(
 		base64UrlBytes(part.body.data),
 		charsetOf(part),
 	);
-	const text = type === 'text/html' ? htmlToText(decoded) : decoded;
+	const text = type === 'text/html'
+		? htmlToMarkdown(decoded)
+		: plainTextToMarkdown(decoded);
 	if (text.trim()) {
-		texts.push(text.replace(/\r\n?/g, '\n').trim());
+		texts.push(trimBlankLines(text));
 	}
+}
+
+function containsHtml(part: GmailPart): boolean {
+	return part.mimeType === 'text/html' ||
+		(part.mimeType.startsWith('multipart/') &&
+			(part.parts ?? []).some(containsHtml));
 }
 
 function isAttachment(part: GmailPart, inRelated: boolean): boolean {

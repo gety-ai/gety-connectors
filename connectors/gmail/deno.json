@@ -1,6 +1,8 @@
 {
 	"imports": {
-		"htmlparser2": "npm:htmlparser2@^10.0.0"
+		"@mixmark-io/domino": "npm:@mixmark-io/domino@^2.3.0/lib/index.js",
+		"turndown": "npm:turndown@^7.2.5/lib/turndown.browser.es.js",
+		"@types/turndown": "npm:@types/turndown@^5.0.6"
 	},
 	"tasks": {
 		"build": "deno run -A ../../tools/build.ts",
@@ -22,7 +24,8 @@
 		"singleQuote": true,
 		"lineWidth": 80,
 		"exclude": [
-			"dist/"
+			"dist/",
+			"src/testdata/"
 		]
 	},
 	"lint": {

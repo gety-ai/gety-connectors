@@ -22,10 +22,12 @@ registers their own Google OAuth client ([SETUP.md](SETUP.md),
   interval; narrowing it keeps what is indexed. New mail is always indexed.
 - **Skip Promotions and Social** (default on): leaves out mail Gmail files under
   those categories. Changing it re-checks the mailbox (a resync).
-- Attachments are listed by name, type and size, not downloaded. Bodies over 1
-  MiB are truncated; text/plain is preferred, HTML is converted to text, and
-  forwarded messages are expanded. Body charsets such as GBK, Big5 and
-  ISO-2022-JP are decoded.
+- The HTML version of a message is converted to markdown (links, lists, quotes,
+  code and data tables kept; layout tables, hidden text and images dropped, an
+  image keeping its alt text). A plain-text-only message is shown as written,
+  with its links made clickable. Bodies over 1 MiB are truncated, forwarded
+  messages are expanded, and charsets such as GBK, Big5 and ISO-2022-JP are
+  decoded. Attachments are listed by name, type and size, not downloaded.
 
 ## Sync
 

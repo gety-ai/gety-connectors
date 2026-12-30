@@ -1,3 +1,4 @@
+import type { OAuthAccess } from "./oauth.ts";
 import type { WireDocUpdate } from "./types.ts";
 
 export type DocUpdate = WireDocUpdate;
@@ -22,6 +23,11 @@ export abstract class Connector<
    * readable inside the sandbox.
    */
   protected homeDir = "";
+  /**
+   * The OAuth access token for this poll when the manifest declares
+   * `oauth`, otherwise `null`. Use `this.oauth.fetch` for API requests.
+   */
+  protected oauth: OAuthAccess | null = null;
 
   onLoad?(): void | Promise<void>;
 

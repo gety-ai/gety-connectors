@@ -10,11 +10,14 @@
     "jsr:@std/streams@^1.0.17": "1.2.0",
     "jsr:@std/tar@~0.1.10": "0.1.10",
     "npm:@changesets/cli@^3.0.3": "3.0.3",
+    "npm:@mixmark-io/domino@^2.3.0": "2.3.0",
     "npm:@types/mdast@^4.0.4": "4.0.4",
+    "npm:@types/turndown@^5.0.6": "5.0.6",
     "npm:esbuild@~0.24.2": "0.24.2",
     "npm:fast-png@8.0.0": "8.0.0",
     "npm:mdast-util-from-markdown@^2.0.3": "2.0.3",
-    "npm:mdast-util-to-markdown@^2.1.2": "2.1.2"
+    "npm:mdast-util-to-markdown@^2.1.2": "2.1.2",
+    "npm:turndown@^7.2.5": "7.2.5"
   },
   "jsr": {
     "@luca/esbuild-deno-loader@0.11.1": {
@@ -346,6 +349,9 @@
         "yaml"
       ]
     },
+    "@mixmark-io/domino@2.3.0": {
+      "integrity": "sha512-O6F8Yv5+hw4yegCsSNg52Jc7r3JSL1S5ZnO6uY5AHtEMz0ujWQOwpT43l0TAzW/HoK3HokTsZD32fPqnDl0l7w=="
+    },
     "@pnpm/deps.graph-sequencer@1100.0.1": {
       "integrity": "sha512-pOr5+q1fLYKwFN3LAJuGZEnfXDcQ73zqgDHMtGy+K+uIoUqyY+6MeDCWFwfu+4EFuq76I5EPFofoNAI+Bmmq4A=="
     },
@@ -363,6 +369,9 @@
     },
     "@types/ms@2.1.0": {
       "integrity": "sha512-GsCCIZDE/p3i96vtEqx+7dBUGXrc7zeSK3wwPHIaRThS+9OhWIXRqzs4d6k1SVU8g91DrNRWxWUGhp5KXQb2VA=="
+    },
+    "@types/turndown@5.0.6": {
+      "integrity": "sha512-ru00MoyeeouE5BX4gRL+6m/BsDfbRayOskWqUvh7CLGW+UXxHQItqALa38kKnOiZPqJrtzJUgAC2+F0rL1S4Pg=="
     },
     "@types/unist@3.0.3": {
       "integrity": "sha512-ko/gIFJRv177XgZsZcBwnqJN5x/Gien8qNOn0D5bQU/zAzVf9Zt3BlcUiLqhV9y4ARk0GbT3tnUiPNgnTXzc/Q=="
@@ -731,6 +740,12 @@
         "picomatch"
       ]
     },
+    "turndown@7.2.5": {
+      "integrity": "sha512-EKZvCCFHh8sWttpAMs10U6niZFJ2cpz8LkCPlylxoG4JcHF50J7EHnnBW3AY1qXtUMu7kDjCp7dnggB1sIbqEQ==",
+      "dependencies": [
+        "@mixmark-io/domino"
+      ]
+    },
     "unist-util-is@6.0.1": {
       "integrity": "sha512-LsiILbtBETkDz8I9p1dQ0uyRUWuaQzd/cuEeS1hoRSyW5E5XGmTzlwY1OrNzzakGowI9Dr/I8HVaw4hTtnxy8g==",
       "dependencies": [
@@ -780,6 +795,13 @@
       ]
     },
     "members": {
+      "connectors/gmail": {
+        "dependencies": [
+          "npm:@mixmark-io/domino@^2.3.0",
+          "npm:@types/turndown@^5.0.6",
+          "npm:turndown@^7.2.5"
+        ]
+      },
       "connectors/linear": {
         "dependencies": [
           "npm:@types/mdast@^4.0.4",

@@ -2,10 +2,14 @@ import assert from 'node:assert/strict';
 import {
 	assertStartFrameBudget,
 	jsonResponse,
+	LARGEST_START_FRAME_OAUTH,
+	MAX_OAUTH_ACCESS_TOKEN_BYTES,
 	MAX_START_FRAME_BYTES,
 	type PollBatch,
 	runPoll,
 	startFrameBytes,
+	startFrameOAuth,
+	type TestOAuthAccess,
 } from './mod.ts';
 
 /** `mutate` sets `cursor = 99` on the connector's lastState and config. */
@@ -18,6 +22,7 @@ class FakeConnector {
 	protected signal = new AbortController().signal;
 	protected dataDir = '';
 	protected homeDir = '';
+	protected oauth: unknown = null;
 	loaded = false;
 	seen?: Record<string, unknown>;
 
@@ -34,6 +39,7 @@ class FakeConnector {
 			signal: this.signal,
 			dataDir: this.dataDir,
 			homeDir: this.homeDir,
+			oauth: this.oauth,
 		};
 	}
 
@@ -77,6 +83,7 @@ Deno.test('runPoll injects the runner fields before onLoad', async () => {
 		signal: controller.signal,
 		dataDir: '/data',
 		homeDir: '/home/u',
+		oauth: null,
 	});
 });
 
@@ -274,11 +281,12 @@ Deno.test('the connector receives JSON copies of config and lastState', async ()
 
 Deno.test('startFrameBytes counts the whole frame line', () => {
 	const expected = JSON.stringify({
-		protocol_version: '0.2.0',
+		protocol_version: '0.3.0',
 		config: { a: '飞' },
 		last_state: null,
 		data_dir: '/d',
 		home_dir: '/h',
+		oauth: null,
 	});
 	assert.equal(
 		startFrameBytes({ a: '飞' }, undefined, { dataDir: '/d', homeDir: '/h' }),
@@ -307,4 +315,51 @@ Deno.test('jsonResponse builds a JSON response', async () => {
 	assert.equal(error.status, 429);
 	assert.equal(error.headers.get('retry-after'), '1');
 	assert.equal(error.headers.get('content-type'), 'application/json');
+});
+
+const access: TestOAuthAccess = {
+	accessToken: 'ya29.token',
+	expiresAt: new Date('2026-12-30T01:00:00.500Z'),
+	fetch: () => Promise.resolve(new Response('{}')),
+};
+
+Deno.test('oauth is injected as this.oauth; null by default', async () => {
+	const withOAuth = new FakeConnector([]);
+	await runPoll(withOAuth, { oauth: access });
+	assert.equal(withOAuth.seen?.oauth, access);
+	const without = new FakeConnector([]);
+	await runPoll(without);
+	assert.equal(without.seen?.oauth, null);
+});
+
+Deno.test('the StartFrame carries the token as the host writes it', () => {
+	assert.deepEqual(startFrameOAuth(access), {
+		access_token: 'ya29.token',
+		expires_at: '2026-12-30T01:00:00Z',
+	});
+	const oauth = startFrameOAuth(access);
+	assert.equal(
+		startFrameBytes({}, null, { oauth }) - startFrameBytes({}, null),
+		JSON.stringify(oauth).length - 'null'.length,
+	);
+	assert.equal(
+		LARGEST_START_FRAME_OAUTH.access_token.length,
+		MAX_OAUTH_ACCESS_TOKEN_BYTES,
+	);
+});
+
+Deno.test('with oauth, a yielded state is budgeted for the largest token', async () => {
+	const room = MAX_START_FRAME_BYTES - startFrameBytes({}, '', {
+		oauth: startFrameOAuth(access),
+	});
+	// Fits next to this poll's token, not next to the largest one.
+	const state = 'x'.repeat(room - 100);
+	assertStartFrameBudget({}, state, { oauth: startFrameOAuth(access) });
+	const run = await runPoll(new FakeConnector([{ updates: [], state }]), {
+		oauth: access,
+	});
+	assert.equal(run.outcome, 'error');
+	assert.match(String(run.error), /StartFrame exceeded max size/);
+	const plain = await runPoll(new FakeConnector([{ updates: [], state }]));
+	assert.equal(plain.outcome, 'done');
 });

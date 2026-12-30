@@ -1,0 +1,110 @@
+{
+	"name": "@gety-connectors/gmail",
+	"version": "0.1.0",
+	"license": "Apache-2.0",
+	"keywords": [
+		"gety",
+		"gety-connector"
+	],
+	"homepage": "https://github.com/gety-ai/gety-connectors/tree/main/connectors/gmail#readme",
+	"bugs": "https://github.com/gety-ai/gety-connectors/issues",
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/gety-ai/gety-connectors.git",
+		"directory": "connectors/gmail"
+	},
+	"publishConfig": {
+		"access": "public"
+	},
+	"description": "Indexes your Gmail messages as searchable markdown documents.",
+	"files": [
+		"dist/main.js",
+		"dist/main.js.map",
+		"assets/gmail.svg",
+		"CHANGELOG.md"
+	],
+	"gety": {
+		"id": "gmail",
+		"name": "Gmail",
+		"version": "0.1.0",
+		"min_gety_app_version": "0.8.0",
+		"entry": "dist/main.js",
+		"icon": "assets/gmail.svg",
+		"description": "Indexes your Gmail messages as searchable markdown documents.",
+		"author": {
+			"name": "Gety"
+		},
+		"capabilities": [
+			"data-source"
+		],
+		"schedule": {
+			"strategy": "interval",
+			"interval_seconds": 300
+		},
+		"permissions": {
+			"net": [
+				"gmail.googleapis.com"
+			]
+		},
+		"oauth": {
+			"authorization_endpoint": "https://accounts.google.com/o/oauth2/v2/auth",
+			"token_endpoint": "https://oauth2.googleapis.com/token",
+			"revocation_endpoint": "https://oauth2.googleapis.com/revoke",
+			"issuer": "https://accounts.google.com",
+			"scopes": [
+				"https://www.googleapis.com/auth/gmail.readonly",
+				"openid",
+				"email"
+			],
+			"authorization_params": {
+				"access_type": "offline",
+				"prompt": "consent"
+			},
+			"client_auth": "client_secret_post",
+			"redirect_host": "127.0.0.1",
+			"client": "user",
+			"setup_url": "https://github.com/gety-ai/gety-connectors/blob/main/connectors/gmail/SETUP.zh-CN.md"
+		},
+		"config": {
+			"fields": [
+				{
+					"id": "backfill_range",
+					"title": "Backfill range",
+					"type": "dropdown",
+					"required": true,
+					"default_value": "365",
+					"options": [
+						{
+							"value": "30",
+							"label": "Last 30 days"
+						},
+						{
+							"value": "90",
+							"label": "Last 90 days"
+						},
+						{
+							"value": "365",
+							"label": "Last year"
+						},
+						{
+							"value": "all",
+							"label": "All mail"
+						}
+					],
+					"description": "How far back the first sync goes. Widening it later fetches the older mail; narrowing it keeps what is already indexed."
+				},
+				{
+					"id": "skip_promotions_social",
+					"title": "Skip Promotions and Social",
+					"type": "checkbox",
+					"default_value": true,
+					"description": "Do not index mail Gmail files under Promotions or Social. Changing this re-checks the whole mailbox."
+				}
+			]
+		},
+		"doc_link": {
+			"kind": "url",
+			"field": "url"
+		}
+	}
+}

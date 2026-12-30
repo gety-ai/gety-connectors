@@ -66,6 +66,17 @@
     "name": {
       "type": "string"
     },
+    "oauth": {
+      "description": "OAuth 2.0 authorization the host runs for this connector. Requires a\nsandboxed `permissions` object.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/RawOAuth"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "permissions": {
       "description": "Sandbox grants. Absent or `\"unrestricted\"` runs the connector with\nthe user's full privileges; an object (even `{}`) runs it in the\nsandbox with exactly the listed grants. May be omitted, but not set\nto `null`.",
       "$ref": "#/$defs/RawPermissions"
@@ -324,6 +335,117 @@
         {
           "$ref": "#/$defs/RawConfigFieldRef"
         }
+      ]
+    },
+    "RawOAuth": {
+      "description": "Author-facing `oauth` block.",
+      "type": "object",
+      "properties": {
+        "authorization_endpoint": {
+          "description": "Where the user's browser is sent to sign in and consent.",
+          "type": "string"
+        },
+        "authorization_params": {
+          "description": "Extra authorization request parameters, e.g. `access_type`.",
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "client": {
+          "description": "Who registers the OAuth client. Only `user` today: the user creates\nit with the provider and enters its ID (and secret) in Gety.",
+          "$ref": "#/$defs/RawOAuthClient"
+        },
+        "client_auth": {
+          "description": "How the host authenticates the client at the token endpoint.",
+          "$ref": "#/$defs/RawOAuthClientAuth"
+        },
+        "issuer": {
+          "description": "OpenID Connect issuer the ID token must name. Required when `scopes`\ncontains `openid`. May contain one `{tenantid}` placeholder as a whole\npath segment, e.g. `https://login.microsoftonline.com/{tenantid}/v2.0`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "redirect_host": {
+          "description": "Loopback host of the redirect URI. Defaults to `127.0.0.1`.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RawOAuthRedirectHost"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "revocation_endpoint": {
+          "description": "RFC 7009 endpoint the host calls when the user disconnects.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "scopes": {
+          "description": "Scopes to request. Must not be empty.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "setup_url": {
+          "description": "Page explaining how to register the client.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "token_endpoint": {
+          "description": "Where the host exchanges the code and refreshes tokens.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "authorization_endpoint",
+        "token_endpoint",
+        "scopes",
+        "client_auth",
+        "client"
+      ]
+    },
+    "RawOAuthClient": {
+      "type": "string",
+      "enum": [
+        "user"
+      ]
+    },
+    "RawOAuthClientAuth": {
+      "oneOf": [
+        {
+          "description": "Public client: only `client_id` is sent, no secret.",
+          "type": "string",
+          "const": "none"
+        },
+        {
+          "description": "Secret sent in the form body.",
+          "type": "string",
+          "const": "client_secret_post"
+        },
+        {
+          "description": "Secret sent with HTTP Basic authentication.",
+          "type": "string",
+          "const": "client_secret_basic"
+        }
+      ]
+    },
+    "RawOAuthRedirectHost": {
+      "type": "string",
+      "enum": [
+        "127.0.0.1",
+        "localhost"
       ]
     },
     "RawPermissionMode": {

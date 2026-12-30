@@ -17,6 +17,15 @@ export type DeniedPermission =
   | "ffi"
   | "import";
 
+/**
+ * What an error frame says about the OAuth access token.
+ */
+export type ErrorAuth =
+  /**
+   * The service answered 401 to the token (`OAuthUnauthorizedError`).
+   */
+  "unauthorized";
+
 export type JsonValue =
   | null
   | boolean
@@ -178,9 +187,81 @@ export type RawManifest = {
    * release synced; Gety then resyncs on upgrade. Defaults to 1.
    */
   sync_version?: number | null;
+  /**
+   * OAuth 2.0 authorization the host runs for this connector. Requires a
+   * sandboxed `permissions` object.
+   */
+  oauth?: RawOAuth | null;
 };
 
 export type RawNetEntry = string | RawConfigFieldRef;
+
+/**
+ * Author-facing `oauth` block.
+ */
+export type RawOAuth = {
+  /**
+   * Where the user's browser is sent to sign in and consent.
+   */
+  authorization_endpoint: string;
+  /**
+   * Where the host exchanges the code and refreshes tokens.
+   */
+  token_endpoint: string;
+  /**
+   * RFC 7009 endpoint the host calls when the user disconnects.
+   */
+  revocation_endpoint?: string | null;
+  /**
+   * OpenID Connect issuer the ID token must name. Required when `scopes`
+   * contains `openid`. May contain one `{tenantid}` placeholder as a whole
+   * path segment, e.g. `https://login.microsoftonline.com/{tenantid}/v2.0`.
+   */
+  issuer?: string | null;
+  /**
+   * Scopes to request. Must not be empty.
+   */
+  scopes: string[];
+  /**
+   * Extra authorization request parameters, e.g. `access_type`.
+   */
+  authorization_params?: Partial<{ [key in string]: string }> | null;
+  /**
+   * How the host authenticates the client at the token endpoint.
+   */
+  client_auth: RawOAuthClientAuth;
+  /**
+   * Loopback host of the redirect URI. Defaults to `127.0.0.1`.
+   */
+  redirect_host?: RawOAuthRedirectHost | null;
+  /**
+   * Who registers the OAuth client. Only `user` today: the user creates
+   * it with the provider and enters its ID (and secret) in Gety.
+   */
+  client: RawOAuthClient;
+  /**
+   * Page explaining how to register the client.
+   */
+  setup_url?: string | null;
+};
+
+export type RawOAuthClient = "user";
+
+export type RawOAuthClientAuth =
+  /**
+   * Public client: only `client_id` is sent, no secret.
+   */
+  | "none"
+  /**
+   * Secret sent in the form body.
+   */
+  | "client_secret_post"
+  /**
+   * Secret sent with HTTP Basic authentication.
+   */
+  | "client_secret_basic";
+
+export type RawOAuthRedirectHost = "127.0.0.1" | "localhost";
 
 export type RawPermissionMode =
   /**
@@ -313,6 +394,7 @@ export type RunnerMessage =
       message: string;
       stack?: string | null;
       permission?: PermissionDenial | null;
+      auth?: ErrorAuth | null;
     }
   | { type: "log"; level: RunnerLogLevel; message: string };
 
@@ -341,6 +423,22 @@ export type StartFrame = {
    * against it.
    */
   home_dir: string;
+  /**
+   * The access token of a connector that declares `oauth`; `null` for
+   * any other.
+   */
+  oauth: StartFrameOAuth | null;
+};
+
+/**
+ * The OAuth access token a poll starts with.
+ */
+export type StartFrameOAuth = {
+  access_token: string;
+  /**
+   * RFC 3339, UTC, whole seconds.
+   */
+  expires_at: string;
 };
 
 export type WireContentFormat = "plaintext" | "markdown";

@@ -6,8 +6,8 @@
  *   separate Deno process, launched with the arguments Gety derives from the
  *   manifest `permissions` (tools/sandbox.ts). A manifest without
  *   `permissions` runs unrestricted, as in Gety.
- * - Input: the StartFrame (config, last state, data and home directories) on
- *   stdin, which stays open until the process exits. SIGINT to the dev runner
+ * - Input: the StartFrame (config, last state, data and home directories, and
+ *   for a manifest that declares `oauth` an access token) on stdin, which stays open until the process exits. SIGINT to the dev runner
  *   closes it, the runner's cooperative cancel signal (a terminal Ctrl+C also
  *   interrupts the connector process directly); either way the poll counts as
  *   cancelled.
@@ -29,6 +29,10 @@ import type {
 	WireDocUpdate,
 } from '../vendor/gety-deno/sdk/src/types.ts';
 import {
+	assertStartFrameBudget,
+	LARGEST_START_FRAME_OAUTH,
+} from '../packages/testing/src/mod.ts';
+import {
 	deriveLaunch,
 	type LaunchPlan,
 	type ParsedPermissions,
@@ -42,6 +46,7 @@ interface Manifest {
 	version?: string;
 	entry: string;
 	permissions?: unknown;
+	oauth?: unknown;
 	config?: {
 		fields?: ManifestConfigField[];
 	};
@@ -63,6 +68,9 @@ interface RunnerOptions {
 	fullAccess: boolean;
 	permissions?: unknown;
 	deno: string;
+	/** Environment variable holding the access token for `oauth`. */
+	oauthTokenEnv?: string;
+	oauthExpiresInSeconds: number;
 }
 
 interface ConfigValueResult {
@@ -115,6 +123,7 @@ async function main(): Promise<number> {
 			'permissions' in options ? options.permissions : manifest.permissions,
 			fields,
 		);
+	const oauthToken = resolveOAuthToken(manifest, options);
 	const { protocol_version: protocolVersion } = await readJson<
 		{ protocol_version: string }
 	>(join(runtimeRoot, 'SOURCE.json'));
@@ -189,6 +198,14 @@ async function main(): Promise<number> {
 				last_state: committedState ?? null,
 				data_dir: dirs.data,
 				home_dir: homedir(),
+				// Gety hands each poll a token valid for a while; the dev runner
+				// reuses the one given and only restates its expiry.
+				oauth: oauthToken === null ? null : {
+					access_token: oauthToken,
+					expires_at: new Date(
+						Date.now() + options.oauthExpiresInSeconds * 1000,
+					).toISOString().replace(/\.\d{3}Z$/, 'Z'),
+				},
 			};
 			const tally = {
 				batches: 0,
@@ -212,6 +229,13 @@ async function main(): Promise<number> {
 					tally.batches += 1;
 					// An omitted `state` keeps the previous one; `null` replaces it.
 					if (message.state !== undefined) {
+						// Gety rejects a state the next poll could not replay, budgeting
+						// an OAuth connector for the largest token.
+						assertStartFrameBudget(config, message.state, {
+							dataDir: dirs.data,
+							homeDir: homedir(),
+							oauth: oauthToken === null ? null : LARGEST_START_FRAME_OAUTH,
+						});
 						tally.state = message.state;
 					}
 					for (const update of message.updates) {
@@ -375,7 +399,17 @@ async function runPoll(
 				outcome = { kind: 'error', message: errorText(message) };
 				break;
 			}
-			await onMessage(message);
+			try {
+				await onMessage(message);
+			} catch (error) {
+				// The host fails the poll; stop the process like it does.
+				outcome = {
+					kind: 'error',
+					message: error instanceof Error ? error.message : String(error),
+				};
+				child.kill('SIGKILL');
+				break;
+			}
 		}
 	} catch (error) {
 		// Unreadable output: stop the process instead of leaving it blocked on
@@ -402,7 +436,10 @@ async function runPoll(
 	return { outcome: outcome ?? { kind: 'success' }, exitCode: status.code };
 }
 
-/** The host's wording: permission denials replace the author's message. */
+/**
+ * The host's wording: permission denials replace the author's message; a
+ * rejected OAuth token is reported by its code.
+ */
 function errorText(
 	message: Extract<RunnerMessage, { type: 'error' }>,
 ): string {
@@ -411,7 +448,9 @@ function errorText(
 		: message.message;
 	const denial = message.permission;
 	if (denial == null) {
-		return author;
+		return message.auth === 'unauthorized'
+			? `oauth_unauthorized: the service rejected the access token; Gety refreshes it for the next poll (${author})`
+			: author;
 	}
 	const declarable = ['read', 'net', 'env', 'run'].includes(denial.kind);
 	return `permission denied: ${denial.kind} access to ${
@@ -476,6 +515,13 @@ function parseArgs(args: string[]): RunnerOptions {
 			'                         manifest\'s, e.g. \'{"net":["api.example.com"]}\'.',
 			'  --full-access          Run unrestricted, whatever the manifest declares.',
 			'  --deno <path>          Deno binary. Defaults to $DENO_BIN or deno.',
+			'  --oauth-token-env <name>',
+			'                         Environment variable (e.g. from .env) holding an',
+			'                         access token for a manifest that declares `oauth`;',
+			'                         required for such a manifest.',
+			'  --oauth-expires-in <seconds>',
+			'                         Expiry of that token from the start of each poll.',
+			'                         Defaults to 3600.',
 		].join('\n'));
 		Deno.exit(0);
 	}
@@ -489,6 +535,7 @@ function parseArgs(args: string[]): RunnerOptions {
 		outDir: defaultRunsDir,
 		fullAccess: false,
 		deno: Deno.env.get('DENO_BIN') || 'deno',
+		oauthExpiresInSeconds: 3600,
 	};
 
 	for (let index = 0; index < runnerArgs.length; index += 1) {
@@ -519,6 +566,10 @@ function parseArgs(args: string[]): RunnerOptions {
 			options.permissions = JSON.parse(value);
 		} else if (arg === '--deno') {
 			options.deno = value;
+		} else if (arg === '--oauth-token-env') {
+			options.oauthTokenEnv = value;
+		} else if (arg === '--oauth-expires-in') {
+			options.oauthExpiresInSeconds = positiveInteger(value, arg);
 		} else {
 			throw new Error(`Unknown runner argument ${arg}.`);
 		}
@@ -526,6 +577,37 @@ function parseArgs(args: string[]): RunnerOptions {
 	}
 
 	return options;
+}
+
+/**
+ * The access token for the StartFrame: required when the manifest declares
+ * `oauth` (Gety does not start such a connector without one), refused
+ * otherwise (Gety sends `null`). Never printed.
+ */
+export function resolveOAuthToken(
+	manifest: Pick<Manifest, 'oauth'>,
+	options: Pick<RunnerOptions, 'oauthTokenEnv'>,
+	env: (name: string) => string | undefined = (name) => Deno.env.get(name),
+): string | null {
+	const declared = manifest.oauth != null;
+	if (options.oauthTokenEnv === undefined) {
+		if (declared) {
+			throw new Error(
+				'The manifest declares `oauth`: pass --oauth-token-env <name> with an access token.',
+			);
+		}
+		return null;
+	}
+	if (!declared) {
+		throw new Error(
+			'--oauth-token-env was given but the manifest does not declare `oauth`.',
+		);
+	}
+	const token = env(options.oauthTokenEnv);
+	if (!token) {
+		throw new Error(`${options.oauthTokenEnv} is not set or empty.`);
+	}
+	return token;
 }
 
 function resolveConfig(fields: ManifestConfigField[]): ConfigValueResult[] {

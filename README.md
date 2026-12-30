@@ -13,6 +13,7 @@ and installable with "Install from npm" in Gety or
 | Google Chrome | `connectors/chrome`      | `@gety-connectors/chrome`      | `chrome`         |
 | Notion        | `connectors/notion`      | `@gety-connectors/notion`      | `notion`         |
 | Feishu        | `connectors/lark`        | `@gety-connectors/lark`        | `feishu`         |
+| Gmail         | `connectors/gmail`       | `@gety-connectors/gmail`       | `gmail`          |
 
 A connector's directory name is its short name, and its npm package name is
 `@gety-connectors/<short>`. The manifest `id` is independent of both: Gety uses
@@ -119,8 +120,11 @@ from the manifest `permissions` (a manifest without `permissions` runs
 unrestricted, as in Gety), and Gety's state semantics: the state is committed
 only when the poll ends successfully. Try a `permissions` value before putting
 it in the manifest with `--permissions '<json>'`; `--full-access` runs
-unrestricted, `--deno <path>` picks the Deno binary. See
-`deno task runner -- --help`.
+unrestricted, `--deno <path>` picks the Deno binary. A connector whose manifest
+declares `oauth` needs an access token: put it in `.env` under a name of your
+choice and pass `--oauth-token-env <name>` (`--oauth-expires-in <seconds>` sets
+the expiry it reports, 3600 by default); the runner hands it to the connector as
+`this.oauth` and redacts it from logs. See `deno task runner -- --help`.
 
 ## Versions and manifests
 

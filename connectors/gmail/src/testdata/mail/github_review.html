@@ -1,0 +1,43 @@
+<p></p>
+<p><b>@mona</b> commented on this pull request.</p>
+
+<hr>
+
+<p>In <a href="https://github.com/acme/rocket/pull/412#discussion_r1880011">src/engine/thrust.rs</a>:</p>
+<pre style='color:#555'>&gt; +    let burn = self.fuel.checked_sub(rate)
+&gt; +        .unwrap_or(0);
+</pre>
+<p>Should this saturate instead? With <code>rate &gt; fuel</code> we silently report a full burn. Something like:</p>
+<div class="highlight highlight-source-rust">
+	<pre><span class="pl-k">let</span> burn = <span class="pl-c1">self</span>.fuel.<span class="pl-en">saturating_sub</span>(rate);
+<span class="pl-k">if</span> burn == <span class="pl-c1">0</span> {
+    <span class="pl-k">return</span> <span class="pl-v">Err</span>(<span class="pl-v">ThrustError</span>::<span class="pl-v">Empty</span>);
+}</pre>
+</div>
+<blockquote>
+	<p>I kept <code>unwrap_or</code> to match the old engine</p>
+</blockquote>
+<p>Fair, but see <a href="https://github.com/acme/rocket/issues/377" class="issue-link">#377</a>. Two follow-ups:</p>
+<ul>
+	<li>add a test for <code>rate == fuel</code></li>
+	<li>update <strong>CHANGELOG.md</strong>
+<ul><li>under <em>Fixed</em></li></ul>
+	</li>
+</ul>
+
+<p
+	style="font-size:small;-webkit-text-size-adjust:none;color:#666;">&mdash;<br />Reply to this email directly, <a href="https://github.com/acme/rocket/pull/412#pullrequestreview-2500001">view it on GitHub</a>, or <a href="https://github.com/notifications/unsubscribe-auth/AAAA">unsubscribe</a>.<br />You are receiving this because you were mentioned.<img src="https://github.com/notifications/beacon/AAAA.gif" height="1" width="1" alt="" /><span style="color: transparent; font-size: 0; display: none; visibility: hidden; overflow: hidden; opacity: 0; width: 0; height: 0; max-width: 0; max-height: 0; mso-hide: all">Message ID: <span>&lt;acme/rocket/pull/412/review/2500001@github.com&gt;</span></span></p>
+<script type="application/ld+json">
+[
+	{
+		"@context": "http://schema.org",
+		"@type": "EmailMessage",
+		"potentialAction": {
+			"@type": "ViewAction",
+			"target": "https://github.com/acme/rocket/pull/412",
+			"name": "View Pull Request"
+		},
+		"description": "View this Pull Request on GitHub"
+	}
+]
+</script>

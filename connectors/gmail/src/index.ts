@@ -1,11 +1,19 @@
 // Gmail connector: indexes each message as a markdown document.
 //
-// The first sync lists the mailbox newest first (`initial`), then
-// `history.list` delivers changes. Widening the backfill range lists the
-// older interval (`extend`) without touching the history cursor. When the
-// cursor expires, the scope setting changes or the local index log is lost,
-// a `resync` enumerates every in-scope id, deletes what the index log has
-// that Gmail no longer does, and fetches what is not confirmed indexed.
+// The history cursor is taken before anything is listed and followed from
+// then on: every poll first applies `history.list` (new mail, deletions,
+// label changes), then spends the rest of its budget on the job in progress.
+// The first sync lists the backfill range newest first (`initial`); widening
+// the range lists the older interval (`extend`). When the cursor expires, the
+// scope setting changes or the local index log is lost, a `resync`
+// enumerates every in-scope id, deletes what the index log had before the
+// resync that Gmail no longer has, and fetches what is not confirmed indexed.
+//
+// A job resumes by date, not by page token: `frontier` is the date its
+// listing has reached, and the next poll lists from a week above it, skipping
+// ids already confirmed. A page token is only followed within one poll, so
+// mail deleted between polls cannot shift a stored position past unseen
+// messages.
 //
 // Gety commits state only when the whole poll succeeds, but writes batches
 // as they arrive. Intermediate batches therefore carry documents only and the
@@ -39,41 +47,51 @@ import {
 	type LogOp,
 	type LogPointer,
 	removeStaleFiles,
-	SeenFile,
-	seenFileName,
 } from './index_log.ts';
 import { log } from './log.ts';
 import { DeadlineError, RateLimiter } from './rate.ts';
 import { renderMessage } from './render.ts';
 
-export const STATE_VERSION = 1;
+export const STATE_VERSION = 2;
+/**
+ * How far above the frontier a resumed listing starts again, tolerating mail
+ * listed out of date order (a real mailbox's backfill wrote mail up to 45
+ * hours out of order).
+ */
+const FRONTIER_OVERLAP_SECONDS = 7 * 86_400;
 
 export interface GmailJob {
-	/** Random id; names the resync enumeration file. */
+	/** Random id, for logs. */
 	id: string;
 	kind: 'initial' | 'extend' | 'resync';
+	/** A resync enumerates (within one poll) before fetching. */
 	step: 'enumerate' | 'fetch';
-	/** Next list page; null for the first. Advanced only after a whole page. */
-	page_token: string | null;
-	/** Committed length of the resync enumeration file. */
-	seen_committed_bytes: number;
 	/**
-	 * initial / resync: the mailbox history id taken before listing, the
-	 * history cursor once the job completes (null until taken). extend: null.
+	 * Date (epoch seconds) the listing has reached: every in-scope message
+	 * from it up to `before` has been handled. null until the first page.
 	 */
-	start_history_id: string | null;
+	frontier: number | null;
+	/**
+	 * The index log position when the job started. A resync deletes only ids
+	 * last logged before it; anything logged later was written by this job or
+	 * by history, which also reports its deletion.
+	 */
+	log_mark: LogPointer;
 	/** Interval of the job in epoch seconds; null is unbounded. */
 	after: number | null;
 	before: number | null;
 }
 
 export interface GmailState {
-	v: 1;
+	v: 2;
 	/** users.getProfile emailAddress, for links. */
 	account: string;
-	/** History cursor; null until a backfill has completed. */
+	/** History cursor, taken before the first job lists anything. */
 	history_id: string | null;
-	/** Earliest time (epoch seconds) the backfill covers; null is all mail. */
+	/**
+	 * Earliest time (epoch seconds) the backfill covers or, while the initial
+	 * job runs, will cover; null is all mail.
+	 */
 	covered_after: number | null;
 	/** Settings in effect, to notice changes. */
 	applied: { backfill_range: string; skip_promotions_social: boolean };
@@ -194,8 +212,10 @@ class SyncRun {
 	private range = '365';
 	private userLabels: Map<string, string> | null = null;
 	private compactAtEnd = false;
-	private resyncsStarted = 0;
+	private cursorTaken = false;
 	private stats = { upserts: 0, deletes: 0, pages: 0 };
+	/** Ids handed over this poll, from a fresh fetch or a deletion. */
+	private handled = new Set<string>();
 
 	constructor(private readonly init: RunInit) {}
 
@@ -230,12 +250,7 @@ class SyncRun {
 		}
 		this.state.applied = this.applied();
 		const job = this.state.job;
-		await removeStaleFiles(dataDir, [
-			logFileName(this.log.gen),
-			...(job?.kind === 'resync' && job.step === 'enumerate'
-				? [seenFileName(job.id)]
-				: []),
-		]);
+		await removeStaleFiles(dataDir, [logFileName(this.log.gen)]);
 		log.info('poll started', {
 			phase: job?.kind ?? (this.state.history_id === null ? 'new' : 'history'),
 			skip_promotions_social: this.scope.skipPromotionsSocial,
@@ -251,9 +266,12 @@ class SyncRun {
 			log.info('poll budget reached; continuing next poll');
 		}
 
-		this.state.index_log = this.compactAtEnd
-			? await this.log.compact()
-			: this.log.pointer();
+		// Compaction renumbers the log, so it waits while a resync still needs
+		// its mark.
+		this.state.index_log =
+			this.compactAtEnd && this.state.job?.kind !== 'resync'
+				? await this.log.compact()
+				: this.log.pointer();
 		log.info('poll finished', {
 			phase: this.state.job?.kind ?? 'history',
 			messages_fetched: budget.messagesFetched,
@@ -265,38 +283,75 @@ class SyncRun {
 	}
 
 	private async *work(): AsyncGenerator<PollResult, void, unknown> {
+		const { budget, options } = this.init;
+		let historyApplied = false;
 		while (true) {
-			const job = this.state.job;
-			if (job !== null) {
-				if (!(yield* this.runJob(job))) {
-					return;
-				}
-				this.finishJob(job);
-				continue;
-			}
 			if (this.state.history_id === null) {
-				const after = rangeAfter(this.range, this.init.clock.now());
-				this.state.covered_after = after;
-				this.state.job = this.newJob('initial', after, null);
-				continue;
+				await this.takeCursor();
 			}
-			const extend = this.extendJob();
-			if (extend !== null) {
-				this.state.job = extend;
-				continue;
+			if (this.state.job === null) {
+				this.state.job = this.extendJob();
 			}
-			const outcome = yield* this.history();
-			if (outcome !== 'expired') {
+			if (!historyApplied) {
+				// While a job runs, history may use half the message budget, so a
+				// busy mailbox still lets the backfill move.
+				const reserve = this.state.job === null
+					? 0
+					: Math.floor(options.maxMessages / 2);
+				const outcome = yield* this.history(reserve);
+				if (outcome === 'expired') {
+					if (this.cursorTaken) {
+						// A fresh cursor expired at once; let the next poll retry.
+						log.warn('a history cursor taken this poll expired at once');
+						return;
+					}
+					this.state.history_id = null;
+					this.state.history_partial = null;
+					this.startResync('history cursor expired');
+					continue;
+				}
+				historyApplied = true;
+			}
+			const job = this.state.job;
+			if (job === null || budget.messagesLeft === 0) {
 				return;
 			}
-			if (this.resyncsStarted > 0) {
-				// A fresh cursor expired at once; let the next poll retry.
-				log.warn('history cursor expired again after resync');
+			if (!(yield* this.runJob(job))) {
 				return;
 			}
-			this.state.history_id = null;
-			this.state.history_partial = null;
-			this.startResync('history cursor expired');
+			this.finishJob(job);
+			// Catch up on what changed while the job ran before the next one.
+			historyApplied = false;
+		}
+	}
+
+	/**
+	 * Takes the mailbox's history id as the cursor before anything is listed,
+	 * so every change from now on comes from history; starts the first job
+	 * when there is none.
+	 */
+	private async takeCursor(): Promise<void> {
+		const profile = await this.init.client.getProfile();
+		this.cursorTaken = true;
+		this.state.history_id = profile.historyId;
+		this.state.history_partial = null;
+		this.state.account = profile.emailAddress;
+		const job = this.state.job;
+		if (job !== null) {
+			if (job.kind === 'resync') {
+				job.before = this.cutoff();
+			}
+			return;
+		}
+		const after = rangeAfter(this.range, this.init.clock.now());
+		this.state.covered_after = after;
+		if (this.log.deleteCandidates().length > 0) {
+			// No committed cursor, yet an earlier poll that failed may have
+			// written documents; a cursor taken now would never show what changed
+			// to them since. Reconcile everything instead, over the same range.
+			this.startResync('uncommitted documents');
+		} else {
+			this.state.job = this.newJob('initial', after, this.cutoff());
 		}
 	}
 
@@ -316,18 +371,32 @@ class SyncRun {
 			id: this.init.newJobId(),
 			kind,
 			step: kind === 'resync' ? 'enumerate' : 'fetch',
-			page_token: null,
-			seen_committed_bytes: 0,
-			start_history_id: null,
+			frontier: null,
+			log_mark: this.log.pointer(),
 			after,
 			before,
 		};
 	}
 
+	/**
+	 * The upper bound of an initial or resync job: mail dated from it on
+	 * arrived after the cursor, so history delivers it, and the backfill is not
+	 * pushed back by new mail. The whole current second is included, so mail
+	 * received around the moment the cursor was taken comes from at least one
+	 * side.
+	 */
+	private cutoff(): number {
+		return Math.floor(this.init.clock.now() / 1000) + 1;
+	}
+
+	/**
+	 * Replaces the job with a resync. It covers the interval of the job it
+	 * replaces too, so an interrupted backfill finishes inside it.
+	 */
 	private startResync(reason: string): void {
-		this.resyncsStarted += 1;
 		log.info('resync scheduled', { reason });
-		this.state.job = this.newJob('resync', this.state.covered_after, null);
+		const after = earlier(this.state.covered_after, this.state.job?.after);
+		this.state.job = this.newJob('resync', after, this.cutoff());
 	}
 
 	/** An extend job when the range now reaches before the covered interval. */
@@ -344,14 +413,7 @@ class SyncRun {
 	}
 
 	private finishJob(job: GmailJob): void {
-		if (job.kind !== 'resync') {
-			// initial: the range start; extend: the new, earlier start.
-			this.state.covered_after = job.after;
-		}
-		if (job.start_history_id !== null) {
-			this.state.history_id = job.start_history_id;
-			this.state.history_partial = null;
-		}
+		this.state.covered_after = earlier(this.state.covered_after, job.after);
 		if (job.kind === 'resync') {
 			this.compactAtEnd = true;
 		}
@@ -363,26 +425,6 @@ class SyncRun {
 	private async *runJob(
 		job: GmailJob,
 	): AsyncGenerator<PollResult, boolean, unknown> {
-		const { client } = this.init;
-		if (
-			job.kind === 'initial' && job.start_history_id === null &&
-			this.log.deleteCandidates().length > 0
-		) {
-			// No committed starting point, yet an earlier poll that failed may
-			// have written documents; a history id taken now would never show
-			// what changed to them since. Reconcile everything instead, over the
-			// same range.
-			log.info('resync scheduled', { reason: 'uncommitted documents' });
-			job.kind = 'resync';
-			job.step = 'enumerate';
-		}
-		if (job.kind !== 'extend' && job.start_history_id === null) {
-			// Taken before listing, so changes made while the job runs are
-			// replayed from history afterwards.
-			const profile = await client.getProfile();
-			job.start_history_id = profile.historyId;
-			this.state.account = profile.emailAddress;
-		}
 		if (job.kind === 'resync' && job.step === 'enumerate') {
 			if (!(yield* this.enumerate(job))) {
 				return false;
@@ -391,41 +433,41 @@ class SyncRun {
 		return yield* this.listAndFetch(job);
 	}
 
-	/** Resync step 1: record every in-scope id, then delete what is gone. */
+	/**
+	 * Resync step 1, within one poll: lists every in-scope id, then deletes
+	 * what the index log had before the resync started that is gone. An
+	 * enumeration cut by the budget starts over next poll.
+	 */
 	private async *enumerate(
 		job: GmailJob,
 	): AsyncGenerator<PollResult, boolean, unknown> {
-		const { client, budget, dataDir, options } = this.init;
-		const { seen, reset } = await SeenFile.open(
-			dataDir,
-			job.id,
-			job.seen_committed_bytes,
-		);
-		if (reset) {
-			job.page_token = null;
-		}
-		job.seen_committed_bytes = seen.bytes;
+		const { client, budget, options } = this.init;
 		const query = listQuery(this.scope);
-		while (true) {
+		const present = new Set<string>();
+		let pageToken: string | null = null;
+		let pages = 0;
+		do {
 			if (!budget.canList()) {
+				log.info('resync enumeration cut by the budget; restarting next poll');
 				return false;
 			}
 			const page = await client.listMessages(
 				query,
-				job.page_token,
+				pageToken,
 				options.enumeratePageSize,
 			);
-			await seen.append(page.ids);
-			job.seen_committed_bytes = seen.bytes;
-			job.page_token = page.nextPageToken;
+			page.ids.forEach((id) => present.add(id));
+			pageToken = page.nextPageToken;
+			pages += 1;
 			this.stats.pages += 1;
-			log.progress('resync enumerating', { pages: this.stats.pages });
-			if (page.nextPageToken === null) {
-				break;
-			}
-		}
-		const present = await seen.ids();
-		const gone = this.log.deleteCandidates().filter((id) => !present.has(id));
+			log.progress('resync enumerating', { pages });
+		} while (pageToken !== null);
+		const mark = job.log_mark.gen === this.log.gen ? job.log_mark : null;
+		// Without a mark in this log generation nothing is known to predate the
+		// resync; deleting nothing is the safe side.
+		const gone = mark === null ? [] : this.log
+			.deleteCandidates(mark.committed_bytes)
+			.filter((id) => !present.has(id));
 		for (let i = 0; i < gone.length; i += options.deleteChunk) {
 			yield* this.emit(
 				gone.slice(i, i + options.deleteChunk).map((id) => deleteOf(id)),
@@ -436,14 +478,15 @@ class SyncRun {
 			deleted: gone.length,
 		});
 		job.step = 'fetch';
-		job.page_token = null;
+		job.frontier = null;
 		return true;
 	}
 
 	/**
-	 * Lists the job's interval page by page and fetches each message. A resync
-	 * skips ids confirmed in the index. A page interrupted by the budget is not
-	 * handed over; its token stays, so the next poll replays it.
+	 * Lists the job's interval newest first from just above its frontier and
+	 * fetches each message not confirmed in the index. A page interrupted by
+	 * the budget is not handed over and the frontier stays, so the next poll
+	 * lists it again.
 	 */
 	private async *listAndFetch(
 		job: GmailJob,
@@ -451,22 +494,25 @@ class SyncRun {
 		const { client, budget, options } = this.init;
 		const query = listQuery(this.scope, {
 			after: job.after,
-			before: job.before,
+			before: job.frontier === null
+				? job.before
+				: earliest(job.before, job.frontier + FRONTIER_OVERLAP_SECONDS),
 		});
 		const userLabels = await this.labels();
+		let pageToken: string | null = null;
 		while (true) {
 			if (!budget.canFetch(options.listPageSize)) {
 				return false;
 			}
 			const page = await client.listMessages(
 				query,
-				job.page_token,
+				pageToken,
 				options.listPageSize,
 			);
 			this.stats.pages += 1;
-			const ids = job.kind === 'resync'
-				? page.ids.filter((id) => this.log.status(id) !== 'confirmed')
-				: page.ids;
+			const ids = page.ids.filter((id) =>
+				!this.handled.has(id) && this.log.status(id) !== 'confirmed'
+			);
 			const { results, complete } = await fetchMessages(
 				client,
 				ids,
@@ -481,7 +527,15 @@ class SyncRun {
 					this.updateFor(id, results.get(id) ?? null, userLabels)
 				),
 			);
-			job.page_token = page.nextPageToken;
+			// Later pages hold older mail, so the page's oldest date bounds what
+			// is left. Same-second mail on the next page is listed again (the
+			// overlap) and skipped once confirmed.
+			for (const message of results.values()) {
+				if (message !== null) {
+					const seconds = Math.floor(Number(message.internalDate) / 1000);
+					job.frontier = earliest(job.frontier, seconds);
+				}
+			}
 			log.progress('backfill progress', {
 				kind: job.kind,
 				fetched: budget.messagesFetched,
@@ -489,6 +543,7 @@ class SyncRun {
 			if (page.nextPageToken === null) {
 				return true;
 			}
+			pageToken = page.nextPageToken;
 		}
 	}
 
@@ -498,12 +553,14 @@ class SyncRun {
 	 * moves past a record only once all its actions are handed over; a record
 	 * cut by the budget resumes from `history_partial`.
 	 */
-	private async *history(): AsyncGenerator<
+	private async *history(reserve: number): AsyncGenerator<
 		PollResult,
 		'caught_up' | 'budget' | 'expired',
 		unknown
 	> {
 		const { client, budget, options } = this.init;
+		/** Messages history may still fetch, leaving `reserve` to the job. */
+		const allowance = () => Math.max(0, budget.messagesLeft - reserve);
 		const userLabels = await this.labels();
 		const userLabelIds = new Set(userLabels.keys());
 		// The start id stays fixed while paging: a page token belongs to it.
@@ -544,13 +601,16 @@ class SyncRun {
 						actions,
 						done,
 						options.actionChunk,
-						budget.messagesLeft,
+						allowance(),
 						fetched,
 					);
 					const toFetch = chunk.filter((a) =>
 						a.kind === 'fetch' && !fetched.has(a.id)
 					).map((a) => a.id);
-					if (chunk.length === 0 || !budget.canFetch(toFetch.length)) {
+					if (
+						chunk.length === 0 || toFetch.length > allowance() ||
+						!budget.canFetch(toFetch.length)
+					) {
 						savePartial();
 						return 'budget';
 					}
@@ -623,6 +683,7 @@ class SyncRun {
 		);
 		for (const update of updates) {
 			this.stats[update.kind === 'upsert' ? 'upserts' : 'deletes'] += 1;
+			this.handled.add(update.kind === 'upsert' ? update.doc.id : update.id);
 		}
 		yield { updates };
 	}
@@ -698,6 +759,22 @@ function nextChunk(
 	return chunk;
 }
 
+/** The earlier of two interval starts; null (unbounded) is earliest. */
+function earlier(
+	a: number | null,
+	b: number | null | undefined,
+): number | null {
+	if (a === null || b === null) {
+		return null;
+	}
+	return b === undefined ? a : Math.min(a, b);
+}
+
+/** The smaller of two bounds; null is no bound. */
+function earliest(a: number | null, b: number): number {
+	return a === null ? b : Math.min(a, b);
+}
+
 function normalizeRange(value: string | undefined): string {
 	return value === '30' || value === '90' || value === '365' || value === 'all'
 		? value
@@ -718,12 +795,13 @@ export function parseState(value: unknown): GmailState | null {
 		return null;
 	}
 	const state = value as Partial<GmailState>;
+	const job = state.job ?? null;
 	if (
 		state.v !== STATE_VERSION ||
 		typeof state.account !== 'string' ||
-		typeof state.index_log?.gen !== 'number' ||
-		typeof state.index_log?.committed_bytes !== 'number' ||
-		typeof state.applied?.skip_promotions_social !== 'boolean'
+		!isPointer(state.index_log) ||
+		typeof state.applied?.skip_promotions_social !== 'boolean' ||
+		(job !== null && !isPointer(job.log_mark))
 	) {
 		return null;
 	}
@@ -735,6 +813,12 @@ export function parseState(value: unknown): GmailState | null {
 		applied: state.applied,
 		index_log: state.index_log,
 		history_partial: state.history_partial ?? null,
-		job: state.job ?? null,
+		job,
 	};
+}
+
+function isPointer(value: unknown): value is LogPointer {
+	const pointer = value as Partial<LogPointer> | undefined;
+	return typeof pointer?.gen === 'number' &&
+		typeof pointer.committed_bytes === 'number';
 }

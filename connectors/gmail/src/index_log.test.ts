@@ -1,12 +1,6 @@
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
-import {
-	IndexLog,
-	logFileName,
-	removeStaleFiles,
-	SeenFile,
-	seenFileName,
-} from './index_log.ts';
+import { IndexLog, logFileName, removeStaleFiles } from './index_log.ts';
 
 async function tempDir(): Promise<string> {
 	return await Deno.makeTempDir({ prefix: 'gmail-index-log-' });
@@ -104,26 +98,38 @@ Deno.test('stale files are removed, the pointed ones kept', async () => {
 	) {
 		await Deno.writeTextFile(join(dir, name), '');
 	}
-	await removeStaleFiles(dir, [logFileName(1), seenFileName('job')]);
+	await removeStaleFiles(dir, [logFileName(1)]);
 	const names = [];
 	for await (const entry of Deno.readDir(dir)) names.push(entry.name);
-	assert.deepEqual(names.sort(), ['index-1.log', 'other.txt', 'seen-job.txt']);
+	assert.deepEqual(names.sort(), ['index-1.log', 'other.txt']);
 });
 
-Deno.test('seen file is truncated to the committed length, or reset when short', async () => {
+Deno.test('delete candidates can leave out ids upserted after a mark', async () => {
 	const dir = await tempDir();
-	const { seen } = await SeenFile.open(dir, 'job', 0);
-	await seen.append(['a', 'b']);
-	const committed = seen.bytes;
-	await seen.append(['c']);
-	const reopened = await SeenFile.open(dir, 'job', committed);
-	assert.equal(reopened.reset, false);
-	assert.deepEqual([...await reopened.seen.ids()], ['a', 'b']);
+	const first = (await IndexLog.open(dir, null)).log;
+	await first.append([['+', 'a'], ['+', 'b'], ['+', 'c']]);
+	const mark = first.bytes;
+	await first.append([['+', 'b'], ['+', 'd'], ['-', 'c']]);
+	assert.deepEqual(first.deleteCandidates(mark), ['a']);
+	assert.deepEqual(first.deleteCandidates().sort(), ['a', 'b', 'd']);
 
-	await Deno.remove(join(dir, seenFileName('job')));
-	const lost = await SeenFile.open(dir, 'job', committed);
-	assert.equal(lost.reset, true);
-	assert.deepEqual([...await lost.seen.ids()], []);
+	// Positions survive reopening. An uncommitted tail becomes `?`, which
+	// protects nothing: b, c and d may all be deleted again.
+	const committed = { gen: 0, committed_bytes: mark };
+	const reopened = (await IndexLog.open(dir, committed)).log;
+	assert.deepEqual(reopened.deleteCandidates(mark).sort(), [
+		'a',
+		'b',
+		'c',
+		'd',
+	]);
+	assert.equal(reopened.status('c'), 'maybe');
+	// The retry commits the recovery markers before enumeration finishes.
+	// Reopening must not restore protection from the failed poll's + lines.
+	const again = (await IndexLog.open(dir, reopened.pointer())).log;
+	assert.equal(again.status('d'), 'maybe');
+	assert.deepEqual(again.deleteCandidates(mark).sort(), ['a', 'b', 'c', 'd']);
+	assert.deepEqual(reopened.deleteCandidates(3).sort(), ['a', 'b', 'c', 'd']);
 });
 
 Deno.test('malformed ids are refused', async () => {

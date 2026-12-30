@@ -32,13 +32,25 @@ registers their own Google OAuth client ([SETUP.md](SETUP.md),
 ## Sync
 
 - The first sync takes the mailbox's history id, then lists the backfill range
-  page by page (100 messages) and fetches each message in full. Later polls
-  apply `history.list` changes: new mail, permanent deletions, and label changes
-  that matter (trash, spam, user labels, skipped categories). A changed message
-  is fetched again and judged by its current labels.
+  newest first, page by page (100 messages), and fetches each message in full.
+  From that first poll on, every poll first applies `history.list` changes: new
+  mail, permanent deletions, and label changes that matter (trash, spam, user
+  labels, skipped categories); a changed message is fetched again and judged by
+  its current labels. The backfill then continues with the rest of the poll (at
+  least half of its message budget while history is busy), so new mail is
+  searchable within a poll even while a large mailbox is still backfilling.
+- A backfill covers mail received up to its start; later mail comes from
+  history. It resumes from the date it reached, with a week of overlap to
+  tolerate mail listed out of date order, skipping messages already indexed, not
+  from a stored page position, so mail deleted between polls cannot make it skip
+  messages.
 - When the history id has expired (Gmail keeps about a week), a resync lists
-  every in-scope id, deletes what Gety has that Gmail no longer does, and
-  fetches what is not confirmed indexed.
+  every in-scope id within one poll, deletes what Gety had before the resync
+  that Gmail no longer has, and fetches what is not confirmed indexed. New mail
+  keeps arriving from the new history id meanwhile. Listing the ids must fit in
+  one poll (about 400,000 messages at the paced rate); for a larger mailbox it
+  starts over each poll, so mail deleted while the history id was expired stays
+  indexed until a listing completes.
 - Requests are paced at 4,940 quota units a minute, below Gmail's 6,000 per
   user, about 80 messages a minute: 10,000 messages take about 2 h 45 min. A
   poll stops after 1,200 messages, 15 minutes or 5 minutes before the access

@@ -5,10 +5,10 @@ import {
 	type OAuthAccess,
 	OAuthUnauthorizedError,
 } from '@gety-ai/connector-sdk';
-import { type PollRun, runPoll } from '@gety-connectors/testing';
+import { jsonResponse, type PollRun, runPoll } from '@gety-connectors/testing';
 import { errorResponse, FakeGmail, textMessage } from './fake_gmail.ts';
 import GmailConnector, { type GmailState, type SyncOptions } from './index.ts';
-import { IndexLog, seenFileName } from './index_log.ts';
+import { IndexLog } from './index_log.ts';
 
 interface PollInit {
 	lastState?: unknown;
@@ -140,7 +140,7 @@ Deno.test('backfill spans polls and mail arriving meanwhile comes from history',
 	await h.pollOk({ options });
 	assert.deepEqual(h.ids(), ['m0004', 'm0005', 'm0006', 'm0007']);
 	assert.equal(h.typed.job?.kind, 'initial');
-	assert.equal(h.typed.history_id, null);
+	assert.equal(h.typed.history_id, '1000', 'the cursor is taken at once');
 
 	h.fake.add(textMessage(8));
 	await h.pollOk({ options });
@@ -195,8 +195,8 @@ Deno.test('a page cut by the deadline is not handed over and is replayed', async
 	addMany(h, 1, 4);
 	const options = { listPageSize: 2 };
 	await h.pollOk({ options: { ...options, maxMessages: 2 } });
-	const token = h.typed.job?.page_token;
-	assert.notEqual(token, null);
+	const frontier = h.typed.job?.frontier;
+	assert.notEqual(frontier, null);
 
 	// Throttled with a wait that would pass the deadline.
 	h.fake.intercept = (r) =>
@@ -205,7 +205,7 @@ Deno.test('a page cut by the deadline is not handed over and is replayed', async
 			: undefined;
 	const cut = await h.pollOk({ options });
 	assert.deepEqual(updateIds(cut), []);
-	assert.equal(h.typed.job?.page_token, token);
+	assert.equal(h.typed.job?.frontier, frontier);
 
 	h.fake.intercept = undefined;
 	await h.pollOk({ options });
@@ -328,11 +328,13 @@ Deno.test('updates of a failed poll are refetched by a later resync', async () =
 	const h = await Harness.create();
 	addMany(h, 1, 4);
 	let fail = true;
+	let calls = 0;
 	h.fake.intercept = (r) =>
-		fail && r.call === 'history.list'
+		fail && r.call === 'history.list' && ++calls === 2
 			? errorResponse(400, 'failedPrecondition')
 			: undefined;
-	// The backfill is handed over, then the poll fails in the history step.
+	// The backfill is handed over, then the poll fails catching up on history
+	// after it.
 	const failed = await h.poll();
 	assert.equal(failed.outcome, 'error');
 	assert.deepEqual(h.ids(), ['m0001', 'm0002', 'm0003', 'm0004']);
@@ -348,11 +350,12 @@ Deno.test('updates of a failed poll are refetched by a later resync', async () =
 	// Same again, but the resync's own poll fails after handing over.
 	h.fake.add(textMessage(5), false);
 	h.fake.expireHistory();
-	// The first history call finds the cursor expired; the second, after the
-	// resync completed in the same poll, fails.
+	// The first history call finds the cursor expired, the second follows the
+	// new cursor, and the third, after the resync completed in the same poll,
+	// fails.
 	let historyCalls = 0;
 	h.fake.intercept = (r) =>
-		r.call === 'history.list' && ++historyCalls === 2
+		r.call === 'history.list' && ++historyCalls === 3
 			? errorResponse(400, 'failedPrecondition')
 			: undefined;
 	const failedResync = await h.poll();
@@ -364,7 +367,7 @@ Deno.test('updates of a failed poll are refetched by a later resync', async () =
 	assert.deepEqual(h.ids(), ['m0001', 'm0002', 'm0003', 'm0004', 'm0005']);
 });
 
-Deno.test('a lost enumeration file restarts the enumeration instead of deleting from half a list', async () => {
+Deno.test('an enumeration cut by the budget starts over instead of deleting from half a list', async () => {
 	const h = await Harness.create();
 	addMany(h, 1, 6);
 	await h.pollOk();
@@ -374,12 +377,10 @@ Deno.test('a lost enumeration file restarts the enumeration instead of deleting 
 		r.call === 'messages.list' && ++lists === 2
 			? errorResponse(429, 'rateLimitExceeded', { 'retry-after': '3600' })
 			: undefined;
-	await h.pollOk({ options: { enumeratePageSize: 2 } });
-	const job = h.typed.job!;
-	assert.equal(job.step, 'enumerate');
-	assert.ok(job.seen_committed_bytes > 0);
+	const cut = await h.pollOk({ options: { enumeratePageSize: 2 } });
+	assert.deepEqual(updateIds(cut), []);
+	assert.equal(h.typed.job?.step, 'enumerate');
 
-	await Deno.remove(join(h.dataDir, seenFileName(job.id)));
 	h.fake.intercept = undefined;
 	const run = await h.pollOk({ options: { enumeratePageSize: 2 } });
 	assert.deepEqual(updateIds(run).filter((id) => id.startsWith('-')), []);
@@ -526,8 +527,10 @@ Deno.test('logs never contain message content or addresses', async () => {
 Deno.test('a failed first poll is reconciled, so mail deleted before the retry goes', async () => {
 	const h = await Harness.create();
 	addMany(h, 1, 3);
+	// Fails catching up on history after the backfill was handed over.
+	let calls = 0;
 	h.fake.intercept = (r) =>
-		r.call === 'history.list'
+		r.call === 'history.list' && ++calls === 2
 			? errorResponse(400, 'failedPrecondition')
 			: undefined;
 	const failed = await h.poll();
@@ -564,4 +567,305 @@ Deno.test('a record resumed after its user label is deleted skips nothing', asyn
 	await h.pollOk();
 	assert.equal(h.typed.history_id, String(h.fake.historyId));
 	assert.deepEqual(h.ids(), ['m0001']);
+});
+
+Deno.test('deletes across the backfill frontier do not skip an unchanged message', async () => {
+	const h = await Harness.create();
+	addMany(h, 1, 7);
+	const options = { listPageSize: 2, maxMessages: 4 };
+	await h.pollOk({ options });
+	assert.deepEqual(h.ids(), ['m0004', 'm0005', 'm0006', 'm0007']);
+	h.fake.remove('m0007');
+	h.fake.remove('m0001');
+	for (let i = 0; i < 4; ++i) await h.pollOk({ options });
+	assert.equal(h.typed.job, null);
+	assert.deepEqual(h.ids(), ['m0002', 'm0003', 'm0004', 'm0005', 'm0006']);
+});
+
+// The fake's page tokens are offsets into the live result list, the worst
+// case for a stored position: a deletion shifts every later page. Jobs resume
+// by date (`frontier`) and follow a token only within one poll.
+
+Deno.test('mail arriving during the backfill is indexed by the next poll', async () => {
+	const h = await Harness.create();
+	addMany(h, 1, 9);
+	const options = { listPageSize: 2, maxMessages: 4 };
+	await h.pollOk({ options });
+	h.fake.add(textMessage(10));
+	await h.pollOk({ options });
+	assert.equal(h.typed.job?.kind, 'initial', 'the backfill is still running');
+	assert.ok(h.ids().includes('m0010'));
+});
+
+Deno.test('deletions during the backfill apply at once and skip nothing', async () => {
+	const h = await Harness.create();
+	addMany(h, 1, 9);
+	const options = { listPageSize: 2, maxMessages: 4 };
+	await h.pollOk({ options });
+	assert.deepEqual(h.ids(), ['m0006', 'm0007', 'm0008', 'm0009']);
+	// One indexed message and one the backfill has not listed yet.
+	h.fake.remove('m0008');
+	h.fake.remove('m0002');
+	await h.pollOk({ options });
+	assert.equal(h.typed.job?.kind, 'initial');
+	assert.ok(!h.ids().includes('m0008'), 'deleted before the backfill ends');
+	while (h.typed.job !== null) await h.pollOk({ options });
+	assert.deepEqual(h.ids(), [
+		'm0001',
+		'm0003',
+		'm0004',
+		'm0005',
+		'm0006',
+		'm0007',
+		'm0009',
+	]);
+});
+
+Deno.test('a cursor expiring during the backfill resyncs without starting it over', async () => {
+	const h = await Harness.create();
+	addMany(h, 1, 9);
+	const options = { listPageSize: 2, maxMessages: 4 };
+	await h.pollOk({ options });
+	assert.deepEqual(h.ids(), ['m0006', 'm0007', 'm0008', 'm0009']);
+	h.gets();
+	// Offline: an indexed message and an unlisted one go, one arrives, and
+	// history is lost.
+	h.fake.remove('m0007');
+	h.fake.remove('m0003');
+	h.fake.add(textMessage(10));
+	h.fake.expireHistory();
+	await h.pollOk({ options });
+	assert.equal(h.typed.job?.kind, 'resync');
+	while (h.typed.job !== null) await h.pollOk({ options });
+	assert.deepEqual(h.ids(), [
+		'm0001',
+		'm0002',
+		'm0004',
+		'm0005',
+		'm0006',
+		'm0008',
+		'm0009',
+		'm0010',
+	]);
+	assert.deepEqual(
+		h.gets(),
+		['m0001', 'm0002', 'm0004', 'm0005', 'm0010'],
+		'what the backfill indexed is not fetched again',
+	);
+});
+
+Deno.test('a busy mailbox still lets the backfill move', async () => {
+	const h = await Harness.create();
+	// Twelve messages two days apart, the newest two days back.
+	const day = 86_400_000;
+	for (let n = 1; n <= 12; n += 1) {
+		h.fake.add(
+			textMessage(n, {
+				internalDate: String(
+					Math.floor(h.fake.clock.now()) - (13 - n) * 2 * day,
+				),
+			}),
+			false,
+		);
+	}
+	const options = { listPageSize: 2, maxMessages: 4 };
+	await h.pollOk({ options });
+	let next = 100;
+	let frontier = h.typed.job!.frontier!;
+	for (let poll = 0; poll < 3; poll += 1) {
+		// More new mail each poll than the whole message budget.
+		for (let i = 0; i < 6; i += 1) {
+			h.fake.add(
+				textMessage(next++, {
+					internalDate: String(Math.floor(h.fake.clock.now())),
+				}),
+			);
+		}
+		await h.pollOk({ options });
+		const job = h.typed.job;
+		if (job === null) break;
+		assert.ok(
+			job.frontier! < frontier,
+			`the backfill advanced in poll ${poll}`,
+		);
+		frontier = job.frontier!;
+	}
+	while (
+		h.typed.job !== null || h.typed.history_id !== String(h.fake.historyId)
+	) {
+		await h.pollOk({ options });
+	}
+	assert.equal(h.ids().length, 12 + 18);
+});
+
+Deno.test('a resync never deletes mail history wrote after it started', async () => {
+	const h = await Harness.create();
+	addMany(h, 1, 3);
+	await h.pollOk();
+	h.fake.expireHistory();
+	// The resync's first poll is cut during the enumeration.
+	let lists = 0;
+	h.fake.intercept = (r) =>
+		r.call === 'messages.list' && ++lists === 2
+			? errorResponse(429, 'rateLimitExceeded', { 'retry-after': '3600' })
+			: undefined;
+	await h.pollOk({ options: { enumeratePageSize: 2 } });
+	assert.equal(h.typed.job?.step, 'enumerate');
+	// New mail, written from history next poll; the enumeration that follows
+	// in that poll does not see it (as if it arrived after its pages).
+	h.fake.add(textMessage(4));
+	h.fake.intercept = (r) => {
+		if (r.call !== 'messages.list' || r.params.get('q')!.includes('after:')) {
+			return undefined;
+		}
+		const response = h.fake.answer(r);
+		return response.json().then((body) =>
+			jsonResponse({
+				...body,
+				messages: body.messages?.filter((m: { id: string }) =>
+					m.id !== 'm0004'
+				),
+			})
+		);
+	};
+	const run = await h.pollOk({ options: { enumeratePageSize: 2 } });
+	assert.ok(updateIds(run).includes('+m0004'));
+	assert.equal(h.typed.job, null);
+	assert.deepEqual(h.ids(), ['m0001', 'm0002', 'm0003', 'm0004']);
+});
+
+Deno.test('mail arriving while a widened range backfills is indexed meanwhile', async () => {
+	const h = await Harness.create();
+	const week = 7 * 86_400_000;
+	for (let n = 1; n <= 8; n += 1) {
+		h.fake.add(
+			textMessage(n, {
+				internalDate: String(Math.floor(h.fake.clock.now()) - (9 - n) * week),
+			}),
+			false,
+		);
+	}
+	const options = { listPageSize: 2, maxMessages: 2 };
+	do {
+		await h.pollOk({ options, config: { backfill_range: '30' } });
+	} while (h.typed.job !== null);
+	const job = () => h.typed.job;
+	await h.pollOk({ options, config: { backfill_range: 'all' } });
+	assert.equal(job()?.kind, 'extend');
+	h.fake.add(
+		textMessage(9, { internalDate: String(Math.floor(h.fake.clock.now())) }),
+	);
+	await h.pollOk({ options, config: { backfill_range: 'all' } });
+	assert.equal(job()?.kind, 'extend');
+	assert.ok(h.ids().includes('m0009'));
+});
+
+Deno.test('new mail inside the overlap cannot starve the original backfill', async () => {
+	const h = await Harness.create();
+	const origin = h.fake.clock.now() - 13 * 60_000;
+	const addAt = (n: number, record: boolean) =>
+		h.fake.add(
+			textMessage(n, { internalDate: String(origin + n * 60_000) }),
+			record,
+		);
+	for (let n = 1; n <= 12; ++n) addAt(n, false);
+	const options = { listPageSize: 2, maxMessages: 4 };
+	await h.pollOk({ options });
+	assert.deepEqual(h.ids(), ['m0009', 'm0010', 'm0011', 'm0012']);
+	// Both existing mail and the new arrivals fall inside the overlap.
+	for (let i = 0; i < 6; i++) {
+		h.fake.clock.time += 6 * 60_000;
+		for (let n = 13 + i * 6; n <= 18 + i * 6; ++n) addAt(n, true);
+		await h.pollOk({ options });
+	}
+	assert.ok(h.index.has('m0008'), 'no progress on the original messages');
+});
+
+Deno.test('retry a resync delete logged but not handed to Gety', async () => {
+	const h = await Harness.create();
+	addMany(h, 1, 4);
+	await h.pollOk();
+	h.fake.remove('m0001');
+	h.fake.expireHistory();
+	// Commit a resync mark while enumeration is still pending.
+	h.fake.intercept = (r) =>
+		r.call === 'messages.list'
+			? errorResponse(429, 'rateLimitExceeded', { 'retry-after': '3600' })
+			: undefined;
+	await h.pollOk();
+	assert.equal(h.typed.job?.step, 'enumerate');
+	h.fake.intercept = undefined;
+	// Crash between the fsync and the yield in emit(). No state commit.
+	const { log } = await IndexLog.open(h.dataDir, h.typed.index_log);
+	await log.append([['-', 'm0001']]);
+	await h.pollOk();
+	await h.pollOk();
+	assert.equal(h.typed.job, null);
+	assert.deepEqual(h.ids(), ['m0002', 'm0003', 'm0004']);
+});
+
+Deno.test('mail two days newer than the last page survives a poll boundary', async () => {
+	const h = await Harness.create();
+	const day = 86_400_000;
+	const now = h.fake.clock.now();
+	for (let n = 1; n <= 4; n++) {
+		h.fake.add(
+			textMessage(n, { internalDate: String(now - (5 - n) * day) }),
+			false,
+		);
+	}
+	// First page is [4, 1] instead of [4, 3]. Even the first list now
+	// has a before: bound. Stop after this page, then resume normally.
+	h.fake.intercept = async (r) => {
+		if (r.call !== 'messages.list') return;
+		const body = await h.fake.answer(r).json();
+		body.messages[1].id = 'm0001';
+		return jsonResponse(body);
+	};
+	const options = { listPageSize: 2, maxMessages: 2 };
+	await h.pollOk({ options });
+	assert.deepEqual(h.ids(), ['m0001', 'm0004']);
+	h.fake.intercept = undefined;
+	for (let i = 0; i < 3; i++) await h.pollOk({ options });
+	assert.equal(h.typed.job, null);
+	assert.deepEqual(h.ids(), ['m0001', 'm0002', 'm0003', 'm0004']);
+});
+
+Deno.test('same second on either side of getProfile is covered', async () => {
+	const h = await Harness.create();
+	h.fake.clock.time += 500;
+	const instant = h.fake.clock.now();
+	h.fake.add(textMessage(1, { internalDate: String(instant - 1) }), false);
+	h.fake.intercept = (r) => {
+		if (r.call !== 'getProfile') return;
+		const response = h.fake.answer(r);
+		h.fake.add(textMessage(2, { internalDate: String(instant + 1) }));
+		return response;
+	};
+	await h.pollOk();
+	assert.deepEqual(h.ids(), ['m0001', 'm0002']);
+	assert.equal(h.typed.history_id, String(h.fake.historyId));
+});
+
+Deno.test('uncertain deletes survive a successful but incomplete retry', async () => {
+	const h = await Harness.create();
+	addMany(h, 1, 4);
+	await h.pollOk();
+	h.fake.remove('m0001');
+	h.fake.expireHistory();
+	h.fake.intercept = (r) =>
+		r.call === 'messages.list'
+			? errorResponse(429, 'rateLimitExceeded', { 'retry-after': '3600' })
+			: undefined;
+	await h.pollOk();
+	assert.equal(h.typed.job?.step, 'enumerate');
+	const { log } = await IndexLog.open(h.dataDir, h.typed.index_log);
+	await log.append([['-', 'm0001']]);
+	// A poll commits the '?' recovery line without completing enumeration.
+	await h.pollOk();
+	assert.equal(h.typed.job?.step, 'enumerate');
+	h.fake.intercept = undefined;
+	await h.pollOk();
+	assert.equal(h.typed.job, null);
+	assert.deepEqual(h.ids(), ['m0002', 'm0003', 'm0004']);
 });

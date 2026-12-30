@@ -14,8 +14,11 @@
 // By an id's last line: a committed `+` is confirmed in the index; a `?` or
 // any uncommitted line means maybe; a `-` means deleted.
 //
-// `seen-<job id>.txt` holds the ids a resync enumerated, one per line, and is
-// truncated to the committed length at open.
+// When an id's latest line is `+`, its byte offset lets a resync tell ids
+// written since it started (protected: history may have written mail the
+// enumeration missed) from ids it may delete. A `?` line never protects: an
+// uncommitted outcome is only a maybe (including a delete that
+// was logged but perhaps never reached Gety).
 
 import { join } from 'node:path';
 
@@ -30,6 +33,8 @@ export interface LogPointer {
 interface Entry {
 	op: LogOp;
 	committed: boolean;
+	/** Offset of the latest line if it is an upsert, otherwise -1. */
+	upsertAt: number;
 }
 
 const encoder = new TextEncoder();
@@ -38,10 +43,6 @@ const ID_PATTERN = /^[A-Za-z0-9_-]+$/;
 
 export function logFileName(gen: number): string {
 	return `index-${gen}.log`;
-}
-
-export function seenFileName(jobId: string): string {
-	return `seen-${jobId}.txt`;
 }
 
 export class IndexLog {
@@ -75,10 +76,14 @@ export class IndexLog {
 		}
 		const entries = new Map<string, Entry>();
 		const data = bytes ?? new Uint8Array();
-		for (const [op, id] of parseLines(data.subarray(0, committedBytes))) {
-			entries.set(id, { op, committed: true });
+		for (const [op, id, at] of parseLines(data.subarray(0, committedBytes))) {
+			entries.set(id, {
+				op,
+				committed: true,
+				upsertAt: op === '+' ? at : -1,
+			});
 		}
-		const tail = parseLines(data.subarray(committedBytes));
+		const tail = parseLines(data.subarray(committedBytes), committedBytes);
 		const log = new IndexLog(dataDir, gen, data.length, entries);
 		if (data.length > 0 && data[data.length - 1] !== 0x0a) {
 			// A line cut short by a crash: end it so new lines start cleanly.
@@ -111,11 +116,14 @@ export class IndexLog {
 		return entry.op === '+' && entry.committed ? 'confirmed' : 'maybe';
 	}
 
-	/** Every id that is or may be in the index. */
-	deleteCandidates(): string[] {
+	/**
+	 * Every id that is or may be in the index; with `before`, exclude only
+	 * ids whose latest line is an upsert at or after that byte offset.
+	 */
+	deleteCandidates(before = Infinity): string[] {
 		const ids: string[] = [];
 		for (const [id, entry] of this.entries) {
-			if (entry.op !== '-') {
+			if (entry.op !== '-' && entry.upsertAt < before) {
 				ids.push(id);
 			}
 		}
@@ -128,16 +136,19 @@ export class IndexLog {
 			return;
 		}
 		let text = '';
+		const at: number[] = [];
 		for (const [op, id] of lines) {
 			if (!ID_PATTERN.test(id)) {
 				throw new Error('refusing to log a malformed message id');
 			}
+			at.push(this.size + encoder.encode(text).length);
 			text += `${op}${id}\n`;
 		}
 		await this.write(text);
-		for (const [op, id] of lines) {
-			this.entries.set(id, { op, committed: false });
-		}
+		lines.forEach(([op, id], i) => {
+			const upsertAt = op === '+' ? at[i] : -1;
+			this.entries.set(id, { op, committed: false, upsertAt });
+		});
 	}
 
 	/**
@@ -169,68 +180,6 @@ export class IndexLog {
 	}
 }
 
-/** The id list of one resync enumeration. */
-export class SeenFile {
-	private constructor(private readonly path: string, private size: number) {}
-
-	/**
-	 * Opens the job's file truncated to `committedBytes`. `reset` is true when
-	 * the file was missing or shorter: it is then empty and the enumeration
-	 * must restart from the first page.
-	 */
-	static async open(
-		dataDir: string,
-		jobId: string,
-		committedBytes: number,
-	): Promise<{ seen: SeenFile; reset: boolean }> {
-		const path = join(dataDir, seenFileName(jobId));
-		let length: number | null;
-		try {
-			length = (await Deno.stat(path)).size;
-		} catch (error) {
-			if (!(error instanceof Deno.errors.NotFound)) {
-				throw error;
-			}
-			length = null;
-		}
-		const reset = length === null
-			? committedBytes > 0
-			: length < committedBytes;
-		const keep = reset ? 0 : committedBytes;
-		const file = await Deno.open(path, { write: true, create: true });
-		try {
-			await file.truncate(keep);
-			await file.sync();
-		} finally {
-			file.close();
-		}
-		return { seen: new SeenFile(path, keep), reset };
-	}
-
-	get bytes(): number {
-		return this.size;
-	}
-
-	async append(ids: readonly string[]): Promise<void> {
-		if (ids.length === 0) {
-			return;
-		}
-		if (!ids.every((id) => ID_PATTERN.test(id))) {
-			throw new Error('refusing to record a malformed message id');
-		}
-		const data = encoder.encode(ids.map((id) => `${id}\n`).join(''));
-		await writeSynced(this.path, data, true);
-		this.size += data.length;
-	}
-
-	async ids(): Promise<Set<string>> {
-		const data = await Deno.readFile(this.path);
-		return new Set(
-			decoder.decode(data.subarray(0, this.size)).split('\n').filter(Boolean),
-		);
-	}
-}
-
 /**
  * Deletes every log and enumeration file except the ones the state points
  * at: superseded generations, unfinished compactions and old jobs' lists.
@@ -249,14 +198,18 @@ export async function removeStaleFiles(
 	}
 }
 
-function parseLines(data: Uint8Array): [LogOp, string][] {
-	const lines: [LogOp, string][] = [];
+/** Lines as [op, id, byte offset]; ids are ASCII, so a line's bytes are its
+ * characters. */
+function parseLines(data: Uint8Array, offset = 0): [LogOp, string, number][] {
+	const lines: [LogOp, string, number][] = [];
+	let at = offset;
 	for (const line of decoder.decode(data).split('\n')) {
 		const op = line[0];
 		const id = line.slice(1);
 		if ((op === '+' || op === '-' || op === '?') && ID_PATTERN.test(id)) {
-			lines.push([op, id]);
+			lines.push([op, id, at]);
 		}
+		at += encoder.encode(line).length + 1;
 	}
 	return lines;
 }
